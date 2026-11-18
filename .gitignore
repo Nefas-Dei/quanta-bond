@@ -1,0 +1,13 @@
+# Rust build artifacts and dependency caching
+/target/
+Cargo.lock
+
+# IDE and Editor files
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+
+# Local configuration or secrets
+config/

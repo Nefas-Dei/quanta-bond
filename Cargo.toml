@@ -1,0 +1,10 @@
+[package]
+name = "quanta-bond"
+version = "0.1.0"
+edition = "2021"
+description = "A conservative NetworkManager and MPTCP monitor for Linux"
+license = "MIT"
+
+[[bin]]
+name = "quanta-bond"
+path = "src/main.rs"
