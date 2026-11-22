@@ -1,10 +1,15 @@
 [package]
 name = "quanta-bond"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "A conservative NetworkManager and MPTCP monitor for Linux"
+description = "Automatic MPTCP endpoint manager for Linux"
 license = "MIT"
 
 [[bin]]
 name = "quanta-bond"
 path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"

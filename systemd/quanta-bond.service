@@ -8,10 +8,10 @@ Type=simple
 ExecStart=/usr/bin/quanta-bond watch
 Restart=on-failure
 RestartSec=3
-NoNewPrivileges=true
-ProtectSystem=strict
+ProtectSystem=full
 ProtectHome=true
 PrivateTmp=true
+ReadWritePaths=/var/lib/quanta-bond
 
 [Install]
 WantedBy=multi-user.target

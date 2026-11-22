@@ -1,35 +1,32 @@
 # Quanta Bond
 
-A small, conservative network monitor for Arch Linux. Version 0.1.0.
+A Linux utility for monitoring and automatic MPTCP endpoint management.
 
 ## What it does
 
 - Lists NetworkManager devices (including Wi-Fi and USB-tether Ethernet interfaces).
+- Discovers eligible interfaces and their current IPv4/IPv6 addresses.
 - Shows IPv4 default routes and the kernel's MPTCP state/endpoints/limits.
-- Watches for network-state changes and logs them to the systemd journal.
+- Watches for network-state changes and reconciles MPTCP endpoints when enabled.
+- Preserves MPTCP endpoints it does not own.
 - Works with any Wi-Fi profile; it does not hardcode an SSID, interface name, or gateway.
 
-## What it does not do yet
+## What it does not do
 
 - It does not load-balance traffic or change routing.
 - It does not aggregate a single download. That requires an MPTCP-capable remote endpoint, typically a server you control.
-- It does not infer that two links are independent just because they have different interface names or public IPs.
+- It does not modify NetworkManager profiles, routes, DNS, or connection priorities.
 
-NetworkManager remains responsible for connection activation, routing, DNS, and failover. This is intentional for the first release: the program should not break the laptop's existing connection.
+NetworkManager remains responsible for connection activation, routing, DNS, and failover.
 
 ## Requirements
 
-- Arch Linux (other systemd-based Linux distributions may work)
-- NetworkManager and `nmcli`
+- Linux with NetworkManager and `nmcli`
 - `iproute2` (`ip` command)
 - `procps-ng` (`sysctl` command)
 - Rust/Cargo to build
-
-Install build tools if needed:
-
-```bash
-sudo pacman -S --needed rust
-```
+- MPTCP enabled in the kernel (`net.mptcp.enabled=1`)
+- Root privileges for endpoint changes
 
 ## Build and install
 
@@ -39,8 +36,6 @@ From this directory:
 ./install.sh
 ```
 
-The installer builds the release binary, installs it to `/usr/bin`, and enables the read-only monitor service.
-
 ## Commands
 
 ```bash
@@ -48,23 +43,40 @@ quanta-bond status
 quanta-bond interfaces
 quanta-bond mptcp
 quanta-bond watch
+quanta-bond config
+quanta-bond doctor
+quanta-bond reconcile
 ```
 
-`status` is the default command. `watch` prints a new snapshot only when the observed network state changes.
+`status` is the default command.
 
-Service logs:
+## Configuration
+
+Default path: `/etc/quanta-bond/config.toml`
 
 ```bash
-journalctl -u quanta-bond -f
+quanta-bond config init
+quanta-bond config show
+quanta-bond config path
 ```
 
-Service controls:
+Automatic endpoint management is disabled by default (conservative mode). To enable it, set:
 
-```bash
-sudo systemctl status quanta-bond
-sudo systemctl stop quanta-bond
-sudo systemctl start quanta-bond
+```toml
+auto_manage = true
+conservative_mode = false
 ```
+
+## Safety model
+
+- No default routes are changed.
+- No NetworkManager connection priorities are changed.
+- No DNS settings are modified.
+- No existing connections are disabled.
+- NetworkManager is not restarted.
+- Only endpoints previously recorded as owned by Quanta Bond are removed.
+- Unrelated MPTCP endpoints are preserved.
+- Root privileges are used only for endpoint changes.
 
 ## Uninstall
 
@@ -72,8 +84,4 @@ sudo systemctl start quanta-bond
 ./uninstall.sh
 ```
 
-Uninstalling removes only the Quanta Bond binary and service. It does not modify NetworkManager profiles, routes, or MPTCP sysctls.
-
-## Safety model
-
-Version 0.1.0 is read-only. It invokes `nmcli`, `ip`, and `sysctl` only to inspect state. It does not execute `ip route add/del`, change route metrics, modify NetworkManager profiles, or alter kernel settings.
+Uninstalling removes only the Quanta Bond binary and service. It does not modify NetworkManager profiles, routes, MPTCP sysctls, or user configuration.
