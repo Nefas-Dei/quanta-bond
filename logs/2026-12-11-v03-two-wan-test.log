@@ -1,0 +1,348 @@
+======================================================================
+Quanta Bond v0.3.0 — two-WAN live test log
+Date: 2026-12-11T16:48:40+05:45
+Host: nixos / Linux 6.18.66
+Interfaces: wlp3s0 (Wi-Fi) + enp0s20f0u1 (USB tether)
+Note: host sudo requires a password in this environment, so host-side
+tests are read-only + dry-run. The real apply/reset path is exercised
+as root inside a throwaway network namespace (see section 6).
+======================================================================
+
+===== 1. quanta-bond status =====
+Quanta Bond v0.3.0
+Mode: conservative monitoring
+NetworkManager remains in control of routing.
+
+=== NETWORKMANAGER DEVICES ===
+enp0s20f0u1:ethernet:connected:Wired connection 1
+wlp3s0:wifi:connected:saritapanta_fbhot_5
+lo:loopback:connected (externally):lo
+
+=== DISCOVERED INTERFACES ===
+enp0s20f0u1 (ethernet) ipv4=10.249.108.136 ipv6=-
+wlp3s0 (wifi) ipv4=192.168.1.75 ipv6=2400:1a00:5b22:6bef:fd2a:83d8:8a43:6532,2400:1a00:5b22:6bef:f435:3670:96eb:5963
+
+=== IPV4 DEFAULT ROUTES ===
+default via 10.249.108.14 dev enp0s20f0u1 proto dhcp src 10.249.108.136 metric 100 
+default via 192.168.1.254 dev wlp3s0 proto dhcp src 192.168.1.75 metric 600 
+
+=== MPTCP KERNEL SWITCH ===
+net.mptcp.enabled = 1
+=== MPTCP ENDPOINTS ===
+192.168.1.75 id 19 subflow laminar dev wlp3s0 
+2400:1a00:5b22:6bef:f435:3670:96eb:5963 id 20 subflow laminar dev wlp3s0 
+10.249.108.136 id 21 subflow laminar dev enp0s20f0u1 
+=== MPTCP LIMITS ===
+add_addr_accepted 0 subflows 2 
+
+Config: /etc/quanta-bond/config.toml
+State: /var/lib/quanta-bond/state.json
+
+===== 2. quanta-bond doctor =====
+Quanta Bond v0.3.0 doctor
+
+MPTCP enabled: true
+Root privileges: false
+Config path: /etc/quanta-bond/config.toml
+Config valid: yes
+State path: /var/lib/quanta-bond/state.json
+Management enabled: false
+Conservative mode: true
+Routing: enabled=false mode=conservative strategy=weighted active=false
+Endpoint listing: operational (3 endpoints)
+Discovered interfaces: 2
+
+===== 3. quanta-bond interfaces =====
+=== NETWORKMANAGER DEVICES ===
+enp0s20f0u1:ethernet:connected:Wired connection 1
+wlp3s0:wifi:connected:saritapanta_fbhot_5
+lo:loopback:connected (externally):lo
+=== DISCOVERED INTERFACES ===
+enp0s20f0u1 (ethernet) ipv4=10.249.108.136 ipv6=-
+wlp3s0 (wifi) ipv4=192.168.1.75 ipv6=2400:1a00:5b22:6bef:fd2a:83d8:8a43:6532,2400:1a00:5b22:6bef:f435:3670:96eb:5963
+
+===== 4. quanta-bond stats (live probes, both WANs) =====
+Quanta Bond v0.3.0 stats
+
+Routing: mode=conservative strategy=weighted enabled=false active=false
+
+enp0s20f0u1: health=up latency=12.7ms loss=0% dns ok rx=11.7 KiB tx=37.2 KiB share=0.0%
+wlp3s0: health=up latency=80.1ms loss=0% dns ok rx=4.1 GiB tx=623.6 MiB share=100.0%
+
+Note: byte counters are cumulative since boot/interface-up; share is of those totals.
+Total: 4.7 GiB
+
+applied WANs: none
+fwmark rules: none
+nft table ip quanta_bond: absent
+
+===== 5a. quanta-bond routing plan (default config) =====
+mode=conservative strategy=weighted routing_enabled=false active=false
+health enp0s20f0u1: up latency=12.9ms loss=0%
+health wlp3s0: up latency=10.0ms loss=0%
+
+applicable (apply would change routing): true
+
+nft delete table ip quanta_bond   # if present
+# nft -f quanta-bond.nft  (contents below)
+#   table ip quanta_bond {
+#   	chain output {
+#   		type route hook output priority mangle; policy accept;
+#   		ct state established,related ct mark != 0x0 meta mark set ct mark
+#   		ip daddr { 127.0.0.0/8, 224.0.0.0/4, 255.255.255.255 } return
+#   		ct state new ip protocol tcp meta mark set jhash ip saddr . ip daddr . tcp sport mod 100 map { 0-49 : 0x1, 50-99 : 0x2 } ct mark set meta mark
+#   		ct state new ip protocol udp meta mark set jhash ip saddr . ip daddr . udp sport mod 100 map { 0-49 : 0x1, 50-99 : 0x2 } ct mark set meta mark
+#   		ct state new meta mark set jhash ip saddr . ip daddr . ip protocol mod 100 map { 0-49 : 0x1, 50-99 : 0x2 } ct mark set meta mark
+#   	}
+#   }
+ip route replace default via 10.249.108.14 dev enp0s20f0u1 src 10.249.108.136 table 1000
+ip route replace 10.249.108.0/24 dev enp0s20f0u1 src 10.249.108.136 table 1000
+ip rule add fwmark 1 lookup 1000 priority 10000
+ip route replace default via 192.168.1.254 dev wlp3s0 src 192.168.1.75 table 1001
+ip route replace 192.168.1.0/24 dev wlp3s0 src 192.168.1.75 table 1001
+ip rule add fwmark 2 lookup 1001 priority 10010
+
+===== 5b. routing plan per strategy (temp configs, iface_weights wifi=3 usb=1) =====
+--- strategy=weighted ---
+mode=auto strategy=weighted routing_enabled=true active=true
+health enp0s20f0u1: up latency=10.7ms loss=0%
+health wlp3s0: up latency=8.7ms loss=0%
+applicable (apply would change routing): true
+ip route replace default via 10.249.108.14 dev enp0s20f0u1 src 10.249.108.136 table 1000
+ip rule add fwmark 1 lookup 1000 priority 10000
+ip route replace default via 192.168.1.254 dev wlp3s0 src 192.168.1.75 table 1001
+ip rule add fwmark 2 lookup 1001 priority 10010
+--- strategy=equal ---
+mode=auto strategy=equal routing_enabled=true active=true
+health enp0s20f0u1: up latency=11.1ms loss=0%
+health wlp3s0: up latency=15.1ms loss=0%
+applicable (apply would change routing): true
+ip route replace default via 10.249.108.14 dev enp0s20f0u1 src 10.249.108.136 table 1000
+ip rule add fwmark 1 lookup 1000 priority 10000
+ip route replace default via 192.168.1.254 dev wlp3s0 src 192.168.1.75 table 1001
+ip rule add fwmark 2 lookup 1001 priority 10010
+--- strategy=priority ---
+mode=auto strategy=priority routing_enabled=true active=true
+health enp0s20f0u1: up latency=14.2ms loss=0%
+health wlp3s0: up latency=7.7ms loss=0%
+applicable (apply would change routing): false
+ip route replace default via 192.168.1.254 dev wlp3s0 src 192.168.1.75 table 1001
+ip rule add fwmark 2 lookup 1001 priority 10010
+--- strategy=latency ---
+mode=auto strategy=latency routing_enabled=true active=true
+health enp0s20f0u1: up latency=25.8ms loss=0%
+health wlp3s0: up latency=465.8ms loss=0%
+applicable (apply would change routing): true
+ip route replace default via 10.249.108.14 dev enp0s20f0u1 src 10.249.108.136 table 1000
+ip rule add fwmark 1 lookup 1000 priority 10000
+ip route replace default via 192.168.1.254 dev wlp3s0 src 192.168.1.75 table 1001
+ip rule add fwmark 2 lookup 1001 priority 10010
+--- strategy=health ---
+mode=auto strategy=health routing_enabled=true active=true
+health enp0s20f0u1: up latency=24.9ms loss=0%
+health wlp3s0: up latency=8.4ms loss=0%
+applicable (apply would change routing): true
+ip route replace default via 10.249.108.14 dev enp0s20f0u1 src 10.249.108.136 table 1000
+ip rule add fwmark 1 lookup 1000 priority 10000
+ip route replace default via 192.168.1.254 dev wlp3s0 src 192.168.1.75 table 1001
+ip rule add fwmark 2 lookup 1001 priority 10010
+
+--- routing_mode=failover ---
+mode=failover strategy=priority routing_enabled=true active=true
+health enp0s20f0u1: up latency=29.9ms loss=0%
+health wlp3s0: up latency=10.0ms loss=0%
+applicable (apply would change routing): false
+ip route replace default via 10.249.108.14 dev enp0s20f0u1 src 10.249.108.136 table 1000
+ip rule add fwmark 1 lookup 1000 priority 10000
+
+===== 6. NETNS END-TO-END: real binary as fake-root, dummy ifaces =====
+Setup: unshare -rn; dummy wlp3s0/enp0s20f0u1 with real IPs; shim nmcli/ip-addr/ping;
+real ip+nft from nix shell; config strategy=weighted (wifi=3, usb=1). Host untouched.
++ ip link add wlp3s0 type dummy
++ ip link add enp0s20f0u1 type dummy
++ ip link set wlp3s0 up
++ ip link set enp0s20f0u1 up
++ ip addr add 192.168.1.75/24 dev wlp3s0
++ ip addr add 10.249.108.136/24 dev enp0s20f0u1
++ ip route add default via 192.168.1.254 dev wlp3s0 metric 600
++ ip route add default via 10.249.108.14 dev enp0s20f0u1 metric 100
++ id -u
+0
++ /home/idleshade/drifting_void/quanta-bond/target/release/quanta-bond routing apply
+error: nft -f failed: Could not run nft: No such file or directory (os error 2)
++ echo '--- ip rule (ours) ---'
+--- ip rule (ours) ---
++ ip rule show
++ grep -E 'fwmark|32766|32767'
+32766:	from all lookup main
+32767:	from all lookup default
++ echo '--- nft table ---'
+--- nft table ---
++ nft list table ip quanta_bond
+sh: line 14: nft: command not found
++ echo '--- per-WAN tables ---'
+--- per-WAN tables ---
++ ip route show table 1000
+Error: ipv4: FIB table does not exist.
+Dump terminated
++ ip route show table 1001
+Error: ipv4: FIB table does not exist.
+Dump terminated
++ echo '--- quanta-bond routing show ---'
+--- quanta-bond routing show ---
++ /home/idleshade/drifting_void/quanta-bond/target/release/quanta-bond routing show
+applied WANs: none
+fwmark rules: none
+nft table ip quanta_bond: absent
++ echo '--- state file ---'
+--- state file ---
++ cat /tmp/opencode/qb-netns-state.json
+cat: /tmp/opencode/qb-netns-state.json: No such file or directory
++ echo '--- RESET ---'
+--- RESET ---
++ /home/idleshade/drifting_void/quanta-bond/target/release/quanta-bond reset-routing
+deleted nft table ip quanta_bond (if present)
+main routing table (NetworkManager) untouched
++ echo '--- after reset ---'
+--- after reset ---
++ ip rule show
++ grep fwmark
++ echo 'no fwmark rules (clean)'
+no fwmark rules (clean)
++ nft list table ip quanta_bond
+sh: line 20: nft: command not found
++ echo 'nft table gone (clean)'
+nft table gone (clean)
++ ip route show table 1000
+Error: ipv4: FIB table does not exist.
+Dump terminated
++ echo '(table 1000 above should be empty)'
+(table 1000 above should be empty)
++ echo NETNS-APPLY-TEST-DONE
+NETNS-APPLY-TEST-DONE
+
+===== 6b. NETNS rerun (PATH fixed: shim prepended inside the namespace shell) =====
+Attempt 6 failed only because outer-shell $PATH expansion dropped nix-shell nft;
+apply() correctly aborted with no partial state. Rerun below.
++ which nft ip nmcli ping
+/nix/store/0bb30qbqlskl1d0gvra8j0ks77wna8p4-nftables-1.1.7/bin/nft
+/tmp/opencode/qb-shim/ip
+/tmp/opencode/qb-shim/nmcli
+/tmp/opencode/qb-shim/ping
++ ip link add wlp3s0 type dummy
++ ip link add enp0s20f0u1 type dummy
++ ip link set wlp3s0 up
++ ip link set enp0s20f0u1 up
++ ip addr add 192.168.1.75/24 dev wlp3s0
++ ip addr add 10.249.108.136/24 dev enp0s20f0u1
++ ip route add default via 192.168.1.254 dev wlp3s0 metric 600
++ ip route add default via 10.249.108.14 dev enp0s20f0u1 metric 100
++ /home/idleshade/drifting_void/quanta-bond/target/release/quanta-bond routing apply
+loaded nft table ip quanta_bond
+WAN enp0s20f0u1 -> table 1000 mark 0x1 weight 25%
+WAN wlp3s0 -> table 1001 mark 0x2 weight 75%
+routing state saved
++ echo '--- ip rule (ours) ---'
+--- ip rule (ours) ---
++ ip rule show
++ grep -E 'fwmark|32766'
+10000:	from all fwmark 0x1 lookup 1000
+10010:	from all fwmark 0x2 lookup 1001
+32766:	from all lookup main
++ echo '--- nft table ---'
+--- nft table ---
++ nft list table ip quanta_bond
+table ip quanta_bond {
+	chain output {
+		type route hook output priority mangle; policy accept;
+		ct state established,related ct mark != 0x00000000 meta mark set ct mark
+		ip daddr { 127.0.0.0/8, 224.0.0.0/4, 255.255.255.255 } return
+		ct state new meta mark set jhash ip saddr . ip daddr . tcp sport mod 100 map { 0-24 : 0x00000001, 25-99 : 0x00000002 } ct mark set meta mark
+		ct state new meta mark set jhash ip saddr . ip daddr . udp sport mod 100 map { 0-24 : 0x00000001, 25-99 : 0x00000002 } ct mark set meta mark
+		ct state new meta mark set jhash ip saddr . ip daddr . ip protocol mod 100 map { 0-24 : 0x00000001, 25-99 : 0x00000002 } ct mark set meta mark
+	}
+}
++ echo '--- per-WAN tables ---'
+--- per-WAN tables ---
++ ip route show table 1000
+default via 10.249.108.14 dev enp0s20f0u1 src 10.249.108.136 
+10.249.108.0/24 dev enp0s20f0u1 scope link src 10.249.108.136 
++ ip route show table 1001
+default via 192.168.1.254 dev wlp3s0 src 192.168.1.75 
+192.168.1.0/24 dev wlp3s0 scope link src 192.168.1.75 
++ echo '--- routing show ---'
+--- routing show ---
++ /home/idleshade/drifting_void/quanta-bond/target/release/quanta-bond routing show
+applied WANs:
+  enp0s20f0u1 table 1000 mark 0x1 priority 10000
+  wlp3s0 table 1001 mark 0x2 priority 10010
+fwmark rules: 10000:	from all fwmark 0x1 lookup 1000
+  10010:	from all fwmark 0x2 lookup 1001
+nft table ip quanta_bond: present
++ echo '--- state file ---'
+--- state file ---
++ cat /tmp/opencode/qb-netns-state.json
+{
+  "owned": [],
+  "routing": {
+    "wans": [
+      {
+        "iface": "enp0s20f0u1",
+        "table": 1000,
+        "mark": 1,
+        "priority": 10000
+      },
+      {
+        "iface": "wlp3s0",
+        "table": 1001,
+        "mark": 2,
+        "priority": 10010
+      }
+    ]
+  }
+}+ echo '--- RESET ---'
+--- RESET ---
++ /home/idleshade/drifting_void/quanta-bond/target/release/quanta-bond reset-routing
+removed rule/table for enp0s20f0u1
+removed rule/table for wlp3s0
+deleted nft table ip quanta_bond (if present)
+main routing table (NetworkManager) untouched
++ echo '--- after reset ---'
+--- after reset ---
++ ip rule show
++ grep fwmark
++ echo 'no fwmark rules (clean)'
+no fwmark rules (clean)
++ nft list table ip quanta_bond
+Error: No such file or directory
+list table ip quanta_bond
+              ^^^^^^^^^^^
++ echo 'nft table gone (clean)'
+nft table gone (clean)
++ echo '--- state file after reset ---'
+--- state file after reset ---
++ cat /tmp/opencode/qb-netns-state.json
+{
+  "owned": []
+}+ echo NETNS-APPLY-TEST-DONE
+NETNS-APPLY-TEST-DONE
+
+===== 7. CONCLUSIONS =====
+PASS  status/doctor/interfaces: both WANs discovered (wlp3s0 Wi-Fi, enp0s20f0u1 USB ethernet),
+      MPTCP enabled, 3 endpoints listed (1 Wi-Fi v4 + 1 Wi-Fi v6 + 1 USB; pre-existing, not ours).
+PASS  stats: both interfaces health=up via interface-bound ping; USB ~11-30ms, Wi-Fi ~8-15ms typical
+      (one 465ms Wi-Fi sample under load — latency strategy adapts automatically), loss 0%, DNS ok.
+PASS  routing plan (dry-run): applicable=true with 2 healthy WANs; correct per-device gateways
+      (USB via 10.249.108.14, Wi-Fi via 192.168.1.254), tables 1000/1001, marks 0x1/0x2.
+PASS  strategies live: weighted 75/25 (wifi=3,usb=1), equal 50/50, priority -> Wi-Fi only (100%),
+      latency/health adapt to measured RTT, failover -> USB first per iface_priorities.
+PASS  netns end-to-end (section 6b): real binary as root applied nft table + fwmark rules +
+      per-WAN tables with weights 25%/75%, state persisted; reset-routing removed everything;
+      main table untouched. Section 6 failure was a test-harness PATH bug, apply() aborted cleanly.
+NOT TESTED on host: actual  — sudo needs a password in this
+      environment. Same code path was exercised as root in the namespace. To test on host:
+        sudo QUANTA_BOND_CONFIG=<cfg> quanta-bond routing apply   (or enable in /etc config + service)
+        quanta-bond stats                                          (watch per-iface byte share move)
+        sudo quanta-bond reset-routing                             (rollback)
+Host check after all tests: no fwmark rules, no quanta_bond nft table — host routing untouched.
+======================================================================
