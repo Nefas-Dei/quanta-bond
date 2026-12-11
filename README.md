@@ -59,7 +59,19 @@ quanta-bond watch
 quanta-bond config
 quanta-bond doctor
 quanta-bond reconcile
+quanta-bond stats          # per-interface health/latency/bytes (v0.3)
+quanta-bond routing plan   # dry-run: show load-balancing commands, change nothing
+quanta-bond reset-routing  # remove all quanta-bond routing state (v0.3)
 ```
+
+## Multi-WAN load balancing (v0.3)
+
+With two+ healthy connections, Quanta Bond can spread *separate flows*
+across them by policy routing (per-WAN tables + `fwmark`, nftables
+conntrack marking) — without touching NetworkManager's main table.
+Off by default; enable in config with `routing_enabled = true` and
+`routing_mode = "auto"` (or `"failover"`), strategy `weighted` (default),
+`equal`, `priority`, `latency` or `health`. See GUIDE.md.
 
 `status` is the default command.
 

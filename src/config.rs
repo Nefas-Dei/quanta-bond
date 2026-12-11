@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -15,6 +16,25 @@ pub struct Config {
     pub endpoint_flags: Vec<String>,
     pub reconcile_interval_secs: u64,
     pub log_level: String,
+    // --- v0.3 multi-WAN load balancing (all off/conservative by default) ---
+    /// Master gate for any routing changes. False = never touch ip rules,
+    /// routing tables or nftables (monitoring endpoints only, as in v0.2).
+    pub routing_enabled: bool,
+    /// conservative | auto | failover. `auto` distributes per `strategy`;
+    /// `failover` behaves like the `priority` strategy.
+    pub routing_mode: String,
+    /// weighted | equal | priority | latency | health
+    pub strategy: String,
+    /// Per-interface weights for the `weighted` strategy (default 1 each).
+    pub iface_weights: BTreeMap<String, u32>,
+    /// Ordered preference list for `priority`/`failover` strategies.
+    pub iface_priorities: Vec<String>,
+    /// Internet probe destinations (pinged bound to each interface).
+    pub probe_targets: Vec<String>,
+    pub probe_interval_secs: u64,
+    pub probe_timeout_secs: u64,
+    pub failure_threshold: u32,
+    pub recovery_threshold: u32,
 }
 
 impl Default for Config {
@@ -29,6 +49,16 @@ impl Default for Config {
             endpoint_flags: vec!["subflow".to_string()],
             reconcile_interval_secs: 5,
             log_level: "info".to_string(),
+            routing_enabled: false,
+            routing_mode: "conservative".to_string(),
+            strategy: "weighted".to_string(),
+            iface_weights: BTreeMap::new(),
+            iface_priorities: Vec::new(),
+            probe_targets: vec!["1.1.1.1".to_string()],
+            probe_interval_secs: 10,
+            probe_timeout_secs: 2,
+            failure_threshold: 3,
+            recovery_threshold: 2,
         }
     }
 }
@@ -39,6 +69,21 @@ impl Config {
         // mode is disabled. The default (auto_manage=false, conservative_mode=true)
         // keeps the system in read-only monitoring mode.
         self.auto_manage || !self.conservative_mode
+    }
+
+    /// Routing changes are applied only when explicitly enabled AND the mode
+    /// is not conservative. Default config therefore never touches routing.
+    pub fn routing_active(&self) -> bool {
+        self.routing_enabled && self.routing_mode != "conservative"
+    }
+
+    /// Effective strategy: failover mode always means priority.
+    pub fn effective_strategy(&self) -> &str {
+        if self.routing_mode == "failover" {
+            "priority"
+        } else {
+            self.strategy.as_str()
+        }
     }
 }
 
@@ -122,5 +167,55 @@ mod tests {
         let s = toml::to_string_pretty(&c).unwrap();
         let parsed: Config = toml::from_str(&s).unwrap();
         assert_eq!(parsed.endpoint_flags, c.endpoint_flags);
+    }
+
+    #[test]
+    fn routing_disabled_by_default() {
+        let c = Config::default();
+        assert!(!c.routing_enabled);
+        assert!(!c.routing_active());
+        assert_eq!(c.routing_mode, "conservative");
+    }
+
+    #[test]
+    fn routing_requires_gate_and_mode() {
+        let mut c = Config::default();
+        c.routing_mode = "auto".to_string();
+        assert!(!c.routing_active(), "gate off must keep routing off");
+        c.routing_enabled = true;
+        assert!(c.routing_active());
+        c.routing_mode = "conservative".to_string();
+        assert!(!c.routing_active(), "conservative mode must keep routing off");
+    }
+
+    #[test]
+    fn failover_mode_uses_priority_strategy() {
+        let mut c = Config::default();
+        c.routing_mode = "failover".to_string();
+        assert_eq!(c.effective_strategy(), "priority");
+    }
+
+    #[test]
+    fn v03_toml_roundtrip() {
+        let mut c = Config::default();
+        c.routing_enabled = true;
+        c.routing_mode = "auto".to_string();
+        c.iface_weights.insert("wlan0".to_string(), 3);
+        let s = toml::to_string_pretty(&c).unwrap();
+        let parsed: Config = toml::from_str(&s).unwrap();
+        assert!(parsed.routing_active());
+        assert_eq!(parsed.iface_weights.get("wlan0"), Some(&3));
+        assert_eq!(parsed.probe_targets, vec!["1.1.1.1".to_string()]);
+    }
+
+    #[test]
+    fn old_v02_config_still_parses() {
+        // A pre-v0.3 config without any routing keys must get sane defaults
+        // (serde(default) on the struct + per-field defaults via Default).
+        let text = "auto_manage = true\nconservative_mode = false\n";
+        let parsed: Config = toml::from_str(text).unwrap();
+        assert!(parsed.management_enabled());
+        assert!(!parsed.routing_active());
+        assert_eq!(parsed.failure_threshold, 3);
     }
 }

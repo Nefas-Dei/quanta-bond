@@ -1,13 +1,16 @@
 mod config;
 mod exec;
+mod health;
 mod mptcp;
 mod net;
 mod reconcile;
+mod routing;
 mod state;
 
+use std::collections::HashMap;
 use std::env;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use config::Config;
 
@@ -107,10 +110,38 @@ fn timestamp() -> String {
     format!("unix:{seconds}")
 }
 
+fn watch_routing(config: &Config, trackers: &mut HashMap<String, health::HealthTracker>, last_sig: &mut String) {
+    let ifaces = net::discover(config);
+    let mut reports = health::probe_all(&ifaces, config);
+    for r in reports.iter_mut() {
+        let t = trackers.entry(r.iface.clone()).or_default();
+        t.observe(r.healthy(), config.failure_threshold, config.recovery_threshold);
+        if !t.up {
+            r.health = health::Health::Down;
+        }
+    }
+    let plan = routing::build_plan(&ifaces, &reports, config);
+    let sig = plan.signature();
+    if sig != *last_sig {
+        match routing::apply(&plan) {
+            Ok(actions) => {
+                for a in &actions {
+                    println!("[routing] {a}");
+                }
+            }
+            Err(e) => eprintln!("[routing error] {e}"),
+        }
+        *last_sig = sig;
+    }
+}
+
 fn watch() {
     println!("Quanta Bond v{VERSION}: watching NetworkManager and MPTCP (Ctrl+C to stop)");
-    println!("No routes or NetworkManager settings will be changed.\n");
+    println!("No routes or NetworkManager settings will be changed unless routing is enabled in config.\n");
     let mut previous = String::new();
+    let mut trackers: HashMap<String, health::HealthTracker> = HashMap::new();
+    let mut routing_sig = String::new();
+    let mut last_probe: Option<Instant> = None;
     loop {
         let config = config::load();
         let interval = Duration::from_secs(config.reconcile_interval_secs.max(1));
@@ -125,6 +156,15 @@ fn watch() {
             }
             for err in &report.errors {
                 eprintln!("[reconcile error] {err}");
+            }
+        }
+        if config.routing_active() {
+            let due = last_probe
+                .map(|t| t.elapsed() >= Duration::from_secs(config.probe_interval_secs.max(1)))
+                .unwrap_or(true);
+            if due {
+                watch_routing(&config, &mut trackers, &mut routing_sig);
+                last_probe = Some(Instant::now());
             }
         }
         let current = status();
@@ -171,6 +211,13 @@ fn doctor() -> String {
     out.push_str(&format!("State path: {}\n", config::state_path().display()));
     out.push_str(&format!("Management enabled: {}\n", config.management_enabled()));
     out.push_str(&format!("Conservative mode: {}\n", config.conservative_mode));
+    out.push_str(&format!(
+        "Routing: enabled={} mode={} strategy={} active={}\n",
+        config.routing_enabled,
+        config.routing_mode,
+        config.effective_strategy(),
+        config.routing_active()
+    ));
     // Operational check: can list endpoints.
     let eps = mptcp::list();
     out.push_str(&format!("Endpoint listing: operational ({} endpoints)\n", eps.len()));
@@ -181,9 +228,136 @@ fn doctor() -> String {
     out
 }
 
+fn fmt_bytes(n: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut v = n as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{} B", n)
+    } else {
+        format!("{v:.1} {}", UNITS[i])
+    }
+}
+
+fn stats() -> String {
+    let config = config::load();
+    let ifaces = net::discover(&config);
+    let reports = health::probe_all(&ifaces, &config);
+    let by_name: HashMap<&str, &health::ProbeReport> =
+        reports.iter().map(|r| (r.iface.as_str(), r)).collect();
+
+    let mut total: u64 = 0;
+    let mut rows: Vec<String> = Vec::new();
+    for iface in &ifaces {
+        let (rx, tx) = net::counters(&iface.name).unwrap_or((0, 0));
+        total += rx + tx;
+        let rep = by_name.get(iface.name.as_str());
+        let (health_s, lat, loss) = match rep {
+            Some(r) => (
+                r.health.to_string(),
+                r.latency_ms.map(|v| format!("{v:.1}ms")).unwrap_or_else(|| "-".to_string()),
+                r.loss_pct.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "-".to_string()),
+            ),
+            None => ("?".to_string(), "-".to_string(), "-".to_string()),
+        };
+        let dns = rep.map(|r| if r.dns_ok { "dns ok" } else { "dns FAIL" }).unwrap_or("-");
+        rows.push(format!(
+            "{}: health={} latency={} loss={} {} rx={} tx={}",
+            iface.name,
+            health_s,
+            lat,
+            loss,
+            dns,
+            fmt_bytes(rx),
+            fmt_bytes(tx)
+        ));
+    }
+
+    let mut out = format!("Quanta Bond v{VERSION} stats\n\n");
+    out.push_str(&format!(
+        "Routing: mode={} strategy={} enabled={} active={}\n\n",
+        config.routing_mode,
+        config.effective_strategy(),
+        config.routing_enabled,
+        config.routing_active()
+    ));
+    if rows.is_empty() {
+        out.push_str("(no eligible interfaces)\n");
+    } else {
+        for (iface, row) in ifaces.iter().zip(rows.iter()) {
+            let (rx, tx) = net::counters(&iface.name).unwrap_or((0, 0));
+            let share = if total > 0 { (rx + tx) as f64 / total as f64 * 100.0 } else { 0.0 };
+            out.push_str(&format!("{row} share={share:.1}%\n"));
+        }
+        out.push_str(&format!(
+            "\nNote: byte counters are cumulative since boot/interface-up; share is of those totals.\nTotal: {}\n",
+            fmt_bytes(total)
+        ));
+    }
+    out.push('\n');
+    out.push_str(&routing::show());
+    out
+}
+
+fn routing_command(args: &[String]) {
+    let sub = args.get(2).map(|s| s.as_str()).unwrap_or("show");
+    let config = config::load();
+    match sub {
+        "plan" => {
+            let ifaces = net::discover(&config);
+            let reports = health::probe_all(&ifaces, &config);
+            let plan = routing::build_plan(&ifaces, &reports, &config);
+            println!(
+                "mode={} strategy={} routing_enabled={} active={}",
+                config.routing_mode,
+                config.effective_strategy(),
+                config.routing_enabled,
+                config.routing_active()
+            );
+            for r in &reports {
+                println!(
+                    "health {}: {} latency={} loss={}",
+                    r.iface,
+                    r.health,
+                    r.latency_ms.map(|v| format!("{v:.1}ms")).unwrap_or_else(|| "-".to_string()),
+                    r.loss_pct.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "-".to_string())
+                );
+            }
+            println!("\napplicable (apply would change routing): {}\n", plan.applicable());
+            for line in routing::plan_commands(&plan) {
+                println!("{line}");
+            }
+            if !plan.applicable() {
+                println!("\n(dry-run only: need >= 2 healthy WANs; nothing is applied by `plan`)");
+            }
+        }
+        "apply" => {
+            let ifaces = net::discover(&config);
+            let reports = health::probe_all(&ifaces, &config);
+            let plan = routing::build_plan(&ifaces, &reports, &config);
+            match routing::apply(&plan) {
+                Ok(actions) => {
+                    for a in actions {
+                        println!("{a}");
+                    }
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        _ => print!("{}", routing::show()),
+    }
+}
+
 fn help() {
     println!(
-        "Quanta Bond v{VERSION}\n\nUSAGE:\n  quanta-bond <COMMAND>\n\nCOMMANDS:\n  status       Show devices, discovered interfaces, routes, and MPTCP state\n  interfaces   Show NetworkManager devices and discovered interfaces\n  mptcp        Show kernel MPTCP state, endpoints, and limits\n  watch        Monitor for network-state changes and reconcile endpoints\n  config       Show or initialize configuration (config [show|path|init])\n  doctor       Check MPTCP, permissions, and endpoint management\n  reconcile    Run one reconciliation pass\n  help         Show this help\n  version      Show version\n"
+        "Quanta Bond v{VERSION}\n\nUSAGE:\n  quanta-bond <COMMAND>\n\nCOMMANDS:\n  status          Show devices, discovered interfaces, routes, and MPTCP state\n  interfaces      Show NetworkManager devices and discovered interfaces\n  mptcp           Show kernel MPTCP state, endpoints, and limits\n  watch           Monitor for network-state changes and reconcile endpoints\n  config          Show or initialize configuration (config [show|path|init])\n  doctor          Check MPTCP, permissions, and endpoint management\n  reconcile       Run one reconciliation pass\n  stats           Per-interface health, latency, loss, byte counters and share\n  routing         Load-balancing state (routing [show|plan|apply]; plan is a dry-run)\n  reset-routing   Remove all quanta-bond routing rules/tables/nft state\n  help            Show this help\n  version         Show version\n"
     );
 }
 
@@ -213,6 +387,19 @@ fn main() {
                 eprintln!("error: {e}");
             }
         }
+        "stats" => print!("{}", stats()),
+        "routing" => routing_command(&args),
+        "reset-routing" => match routing::reset() {
+            Ok(actions) => {
+                for a in actions {
+                    println!("{a}");
+                }
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        },
         "help" | "--help" | "-h" => help(),
         "version" | "--version" | "-V" => println!("quanta-bond {VERSION}"),
         other => {

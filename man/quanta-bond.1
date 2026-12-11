@@ -43,6 +43,20 @@ enabled. This is what the systemd service runs.
 .B reconcile
 Run a single endpoint reconciliation pass.
 .TP
+.B stats
+Per-interface health, latency, packet loss, DNS status, rx/tx counters
+and traffic share, plus routing state (v0.3).
+.TP
+.B routing [show|plan|apply]
+Load-balancing state. \fIplan\fR is a dry-run printing the exact ip/nft
+commands without applying them; \fIapply\fR applies (requires
+routing_enabled=true, routing_mode other than conservative, root, and
+at least two healthy WANs).
+.TP
+.B reset-routing
+Remove only quanta-bond's fwmark rules, routing tables 1000-1015 and
+nft table. The main (NetworkManager) table is never modified.
+.TP
 .B doctor
 Report MPTCP enablement, root privileges, config/state paths, whether
 management is enabled, and endpoint listing health.

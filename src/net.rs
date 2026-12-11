@@ -10,6 +10,10 @@ pub struct Interface {
     pub kind: String,
     pub ipv4: Vec<String>,
     pub ipv6: Vec<String>,
+    /// IPv4 default gateway for this device, if any (v0.3 routing).
+    pub gateway4: Option<String>,
+    /// Connected IPv4 networks (CIDR) of this device, for per-WAN tables.
+    pub networks4: Vec<String>,
 }
 
 pub fn nmcli_devices() -> Vec<(String, String, String, String)> {
@@ -42,14 +46,71 @@ fn is_link_local_v6(addr: &str) -> bool {
     lower.starts_with("fe80:") || lower.starts_with("::1") || lower == "::1"
 }
 
-fn addresses_for(iface: &str) -> (Vec<String>, Vec<String>) {
+/// Compute the CIDR network of an IPv4 address, e.g. ("192.168.1.75", 24)
+/// -> "192.168.1.0/24". Returns None for malformed input.
+pub fn network_cidr(addr: &str, prefixlen: u32) -> Option<String> {
+    if prefixlen > 32 {
+        return None;
+    }
+    let mut octets = [0u32; 4];
+    let mut parts = addr.split('.');
+    for slot in octets.iter_mut() {
+        *slot = parts.next()?.parse().ok()?;
+        if *slot > 255 {
+            return None;
+        }
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    let mask = if prefixlen == 0 { 0 } else { u32::MAX << (32 - prefixlen) };
+    let ip = octets.iter().fold(0u32, |acc, o| (acc << 8) | *o);
+    let net = ip & mask;
+    Some(format!(
+        "{}.{}.{}.{}/{}",
+        (net >> 24) & 0xff,
+        (net >> 16) & 0xff,
+        (net >> 8) & 0xff,
+        net & 0xff,
+        prefixlen
+    ))
+}
+
+/// Parse the gateway ("via X") out of `ip route show default` output.
+pub fn parse_gateway(route_text: &str) -> Option<String> {
+    let mut toks = route_text.split_whitespace();
+    while let Some(tok) = toks.next() {
+        if tok == "via" {
+            return toks.next().map(|s| s.to_string());
+        }
+    }
+    None
+}
+
+pub fn gateway_for(iface: &str) -> Option<String> {
+    let result = exec::run("ip", &["-4", "route", "show", "default", "dev", iface]);
+    if !result.success {
+        return None;
+    }
+    parse_gateway(&result.stdout)
+}
+
+/// (rx_bytes, tx_bytes) kernel counters for an interface, if readable.
+pub fn counters(iface: &str) -> Option<(u64, u64)> {
+    let rx = std::fs::read_to_string(format!("/sys/class/net/{iface}/statistics/rx_bytes")).ok()?;
+    let tx = std::fs::read_to_string(format!("/sys/class/net/{iface}/statistics/tx_bytes")).ok()?;
+    Some((rx.trim().parse().ok()?, tx.trim().parse().ok()?))
+}
+
+fn addresses_for(iface: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
     let result = exec::run("ip", &["-json", "addr", "show", "dev", iface]);
     let mut v4 = Vec::new();
     let mut v6 = Vec::new();
+    let mut nets = Vec::new();
     let parsed: Value = serde_json::from_str(&result.stdout).unwrap_or(Value::Null);
     let arr = match parsed.as_array() {
         Some(a) => a,
-        None => return (v4, v6),
+        None => return (v4, v6, nets),
     };
     for iface_obj in arr {
         let addr_info = match iface_obj.get("addr_info").and_then(|x| x.as_array()) {
@@ -75,6 +136,13 @@ fn addresses_for(iface: &str) -> (Vec<String>, Vec<String>) {
                     if !v4.contains(&local.to_string()) {
                         v4.push(local.to_string());
                     }
+                    if let Some(plen) = info.get("prefixlen").and_then(|x| x.as_u64()) {
+                        if let Some(net) = network_cidr(local, plen as u32) {
+                            if !nets.contains(&net) {
+                                nets.push(net);
+                            }
+                        }
+                    }
                 }
                 "inet6" => {
                     if is_link_local_v6(local) {
@@ -88,7 +156,7 @@ fn addresses_for(iface: &str) -> (Vec<String>, Vec<String>) {
             }
         }
     }
-    (v4, v6)
+    (v4, v6, nets)
 }
 
 fn eligible_type(kind: &str) -> bool {
@@ -112,9 +180,10 @@ pub fn discover(config: &Config) -> Vec<Interface> {
         if !include.is_empty() && !include.contains(&name) {
             continue;
         }
-        let (mut v4, mut v6) = addresses_for(&name);
+        let (mut v4, mut v6, mut nets) = addresses_for(&name);
         if !config.ipv4_enabled {
             v4.clear();
+            nets.clear();
         }
         if !config.ipv6_enabled {
             v6.clear();
@@ -123,11 +192,14 @@ pub fn discover(config: &Config) -> Vec<Interface> {
         if v4.is_empty() && v6.is_empty() {
             continue;
         }
+        let gateway4 = gateway_for(&name);
         result.push(Interface {
             name,
             kind,
             ipv4: v4,
             ipv6: v6,
+            gateway4,
+            networks4: nets,
         });
     }
     result
@@ -151,5 +223,24 @@ mod tests {
         assert!(eligible_type("wifi"));
         assert!(!eligible_type("loopback"));
         assert!(!eligible_type("bridge"));
+    }
+
+    #[test]
+    fn network_cidrs() {
+        assert_eq!(network_cidr("192.168.1.75", 24).as_deref(), Some("192.168.1.0/24"));
+        assert_eq!(network_cidr("10.0.0.5", 8).as_deref(), Some("10.0.0.0/8"));
+        assert_eq!(network_cidr("172.16.3.9", 32).as_deref(), Some("172.16.3.9/32"));
+        assert_eq!(network_cidr("999.1.1.1", 24), None);
+        assert_eq!(network_cidr("192.168.1.1", 33), None);
+    }
+
+    #[test]
+    fn gateway_parsing() {
+        assert_eq!(
+            parse_gateway("default via 192.168.1.254 dev wlp3s0 proto dhcp metric 600\n").as_deref(),
+            Some("192.168.1.254")
+        );
+        assert_eq!(parse_gateway("default dev ppp0 scope link\n"), None);
+        assert_eq!(parse_gateway(""), None);
     }
 }

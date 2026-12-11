@@ -102,6 +102,68 @@ in
       description = "Log level written to the generated config (currently advisory; upstream logs to stdout/journal).";
     };
 
+    # --- v0.3 multi-WAN load balancing (off by default) ---
+    routingEnabled = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Master gate for v0.3 routing changes (`routing_enabled`). False = never touch ip rules/tables/nftables.";
+    };
+
+    routingMode = lib.mkOption {
+      type = lib.types.enum [ "conservative" "auto" "failover" ];
+      default = "conservative";
+      description = "`routing_mode`: conservative (monitor only), auto (distribute per strategy), failover (priority order).";
+    };
+
+    strategy = lib.mkOption {
+      type = lib.types.enum [ "weighted" "equal" "priority" "latency" "health" ];
+      default = "weighted";
+      description = "Traffic distribution strategy (`strategy`). Failover mode implies priority.";
+    };
+
+    ifaceWeights = lib.mkOption {
+      type = lib.types.attrsOf lib.types.int;
+      default = { };
+      example = { wlan0 = 3; };
+      description = "Per-interface weights for the weighted strategy (`iface_weights`).";
+    };
+
+    ifacePriorities = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Preference order for priority/failover strategies (`iface_priorities`).";
+    };
+
+    probeTargets = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ "1.1.1.1" ];
+      description = "Internet probe destinations, pinged bound to each interface (`probe_targets`).";
+    };
+
+    probeIntervalSecs = lib.mkOption {
+      type = lib.types.int;
+      default = 10;
+      description = "Health-probe interval in the watch loop (`probe_interval_secs`).";
+    };
+
+    probeTimeoutSecs = lib.mkOption {
+      type = lib.types.int;
+      default = 2;
+      description = "Per-ping timeout in seconds (`probe_timeout_secs`).";
+    };
+
+    failureThreshold = lib.mkOption {
+      type = lib.types.int;
+      default = 3;
+      description = "Consecutive probe failures before a WAN is excluded (`failure_threshold`).";
+    };
+
+    recoveryThreshold = lib.mkOption {
+      type = lib.types.int;
+      default = 2;
+      description = "Consecutive probe successes before a WAN rejoins (`recovery_threshold`).";
+    };
+
     enableMptcpSysctl = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -130,6 +192,14 @@ in
         assertion = cfg.reconcileIntervalSecs > 0;
         message = "services.quanta-bond.reconcileIntervalSecs must be > 0";
       }
+      {
+        assertion = cfg.probeIntervalSecs > 0 && cfg.probeTimeoutSecs > 0;
+        message = "services.quanta-bond.probeIntervalSecs/probeTimeoutSecs must be > 0";
+      }
+      {
+        assertion = cfg.failureThreshold > 0 && cfg.recoveryThreshold > 0;
+        message = "services.quanta-bond.failureThreshold/recoveryThreshold must be > 0";
+      }
     ];
 
     boot.kernel.sysctl = lib.mkIf cfg.enableMptcpSysctl {
@@ -137,7 +207,9 @@ in
     };
 
     # quanta-bond execs these by name at runtime (see src/exec.rs).
-    environment.systemPackages = [ cfg.package pkgs.iproute2 pkgs.procps ];
+    environment.systemPackages =
+      [ cfg.package pkgs.iproute2 pkgs.procps ]
+      ++ lib.optionals cfg.routingEnabled [ pkgs.nftables pkgs.iputils ]; # ping + nft for v0.3
 
     # NOTE: keys must be the snake_case TOML names serde expects in
     # src/config.rs (auto_manage, ...), NOT the camelCase option names.
@@ -152,6 +224,16 @@ in
         endpoint_flags = cfg.endpointFlags;
         reconcile_interval_secs = cfg.reconcileIntervalSecs;
         log_level = cfg.logLevel;
+        routing_enabled = cfg.routingEnabled;
+        routing_mode = cfg.routingMode;
+        strategy = cfg.strategy;
+        iface_weights = cfg.ifaceWeights;
+        iface_priorities = cfg.ifacePriorities;
+        probe_targets = cfg.probeTargets;
+        probe_interval_secs = cfg.probeIntervalSecs;
+        probe_timeout_secs = cfg.probeTimeoutSecs;
+        failure_threshold = cfg.failureThreshold;
+        recovery_threshold = cfg.recoveryThreshold;
       }
       // cfg.settings
     );

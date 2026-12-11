@@ -131,7 +131,10 @@ pub fn run(config: &Config) -> ReconcileReport {
         }
     }
 
-    let _ = state::save(&state::State { owned: dedup });
+    // Preserve any v0.3 routing ownership recorded in the same file.
+    let mut st = state::load();
+    st.owned = dedup;
+    let _ = state::save(&st);
 
     if report.actions.is_empty() && report.errors.is_empty() {
         report.actions.push("no changes needed".to_string());

@@ -144,6 +144,48 @@ Inspect the existing codebase before making changes. Preserve working v0.1 funct
 
 Build on the completed and tested v0.2 implementation.
 
+### Architecture decision (recorded 2026-12, after research)
+
+**Chosen for v0.3 — policy-based routing with fwmark + conntrack, marked via nftables.**
+This is the OpenWrt/mwan3-proven pattern, adapted to a NetworkManager laptop client:
+
+- One routing table per WAN (tables numbered `1000+slot`), each holding that
+  interface's default route (`default via <gw> dev <dev> src <ip>`). The main
+  table and NetworkManager's own default routes are **never modified**, so
+  rollback = delete our `ip rule`s + flush our tables + drop our nft table.
+- A single owned nftables table (`ip quanta_bond`, OUTPUT/route-mangle hook)
+  marks *new* locally-originated connections and saves the mark to conntrack;
+  established packets restore it (`ct mark` → `meta mark`). This pins every
+  flow to one WAN for its lifetime — no mid-flow path flapping.
+- New-flow assignment uses nftables consistent hashing
+  (`jhash ip saddr . ip daddr . tcp sport mod 100` for TCP, `udp sport` for
+  UDP, address/protocol hash as fallback, each + a `map` of weighted mark
+  ranges), giving weighted distribution that is stable per flow and
+  changes only when the healthy set/weights change.
+- `ip rule` entries (`fwmark 0x<slot> lookup <table>`, priority `10000+slot`,
+  i.e. evaluated before the main table at 32766) steer marked traffic.
+- Health checks (gateway ping + internet probe + DNS check, with
+  failure/recovery hysteresis) decide which WANs are in the hash ring;
+  re-applying = regenerating the nft table + rules transactionally.
+
+**Why not the alternatives (for v0.3):**
+
+| Candidate | Verdict for v0.3 | Reason |
+|---|---|---|
+| Policy routing + fwmark + conntrack (nft) | **Chosen** | Per-flow persistence, NM coexistence, clean rollback, proven at scale (mwan3) |
+| Linux multipath (`nexthop … weight`) in main table | Rejected for now | Requires replacing NM's default route (fragile, NM re-adds/removes it); kernel re-hashes *all* flows when a nexthop disappears; no per-flow health control. Retained as a v0.4/v0.5 option for router/server modes where we own the main table |
+| Source-address rules only (`ip rule from <src>`) | Insufficient alone | Works as fallback for unmarked traffic, but cannot distribute one host's flows by policy |
+| nftables NAT/SNAT steering only | Rejected for now | NAT changes addresses after routing decisions; marking must happen before NAT. Needed later for router/NAT mode (v0.4+) |
+| `tc`/eBPF steering | Research track (v0.4+) | Powerful for per-app/cgroup classification, but higher complexity/fragility; revisit for v0.4 §3–4 |
+
+**Retained for later, advanced stages** (one backend now, more later — the
+balancer is implemented behind a small internal "plan" abstraction so new
+backends/strategies slot in): router/forwarding mode (PREROUTING marking +
+SNAT, for sharing the bonded link), ECMP nexthop-object groups, flowtable
+offload, cgroup/socket-mark per-application policies (v0.4), and finally
+kernel MPTCP as the transport itself (v0.5), which supersedes flow-level
+balancing for single-flow aggregation.
+
 ### Primary objective
 
 Introduce actual traffic distribution across multiple available internet connections.

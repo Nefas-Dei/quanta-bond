@@ -50,8 +50,8 @@ Tools like **Speedify** and **OpenMPTCProuter** combine several internet connect
 
 | Stage | Capability | Single flow faster? |
 |---|---|---|
-| **v0.2 (now)** | Auto MPTCP endpoint management (this guide) | No — endpoint ready only |
-| v0.3 | Multi-WAN load balancing: health checks, policy routing/NFT marks, weighted distribution, failover, `stats`, `reset-routing`. Many flows share all links. | No |
+| **v0.2** | Auto MPTCP endpoint management | No — endpoint ready only |
+| **v0.3 (now)** | Multi-WAN load balancing: policy routing (per-WAN tables 1000+) + fwmark/conntrack nft marking with weighted consistent hashing, gateway/internet/DNS health checks with hysteresis, strategies (weighted/equal/priority/latency/health), `stats`, `reset-routing`, dry-run `routing plan`. Many flows share all links; main table (NetworkManager) untouched. Off by default. | No — separate flows only |
 | v0.4 | "Aggressive" mode: dynamic weights, per-app policies, dashboard, `benchmark` | No |
 | **v0.5 (final goal)** | Genuine aggregation: optional self-hosted remote MPTCP endpoint (`bond setup/connect/status`, `server install`) carrying one logical connection over all paths, like Speedify/OpenMPTCProuter | **Yes — measured, or it isn't claimed** |
 
@@ -69,6 +69,9 @@ Until v0.5 ships, treat Quanta Bond as stage-appropriate: v0.2 = safe endpoint m
 | `quanta-bond watch` | Loop: reconcile (if enabled) + print status on change. Run by the systemd service |
 | `quanta-bond reconcile` | One reconciliation pass; prints `management_enabled`, counts, actions, errors |
 | `quanta-bond doctor` | MPTCP on/off, root?, config validity/paths, management on/off, endpoint listing works?, interface count, warnings |
+| `quanta-bond stats` | Per-interface health, latency, loss, DNS, rx/tx counters + share of totals, routing state (v0.3) |
+| `quanta-bond routing show\|plan\|apply` | Show applied WANs; `plan` = dry-run of the exact `ip`/`nft` commands (no root, changes nothing); `apply` = apply now (needs config gate + root) |
+| `quanta-bond reset-routing` | Remove only Quanta Bond's fwmark rules, tables 1000–1015 and nft table; main table untouched (v0.3) |
 | `quanta-bond config show\|path\|init` | Print / locate / create `/etc/quanta-bond/config.toml` |
 | `quanta-bond help` / `version` (`-h`/`-V`) | Help / version |
 
@@ -86,7 +89,21 @@ ipv6_enabled = true
 endpoint_flags = ["subflow"]     # passed to `ip mptcp endpoint add`: subflow|signal|backup|fullmesh|laminar
 reconcile_interval_secs = 5
 log_level = "info"
+
+# --- v0.3 load balancing (all off by default) ---
+routing_enabled = false          # master gate: false = never touch routing
+routing_mode = "conservative"    # conservative | auto | failover
+strategy = "weighted"            # weighted | equal | priority | latency | health
+iface_weights = { wlan0 = 3 }    # `weighted` only (default 1 per interface)
+iface_priorities = ["eth0"]      # `priority`/`failover` preference order
+probe_targets = ["1.1.1.1"]      # pinged bound to each interface
+probe_interval_secs = 10
+probe_timeout_secs = 2
+failure_threshold = 3            # consecutive failures before a WAN is excluded
+recovery_threshold = 2           # consecutive successes before it rejoins
 ```
+
+With ≥2 healthy WANs and `routing_mode = "auto"`, new connections are marked (nft hash → weighted range), pinned by conntrack, and steered by `fwmark` rules into per-WAN tables. With <2 healthy WANs nothing is applied — the main table handles everything. `failover` = first healthy interface in `iface_priorities` takes all new traffic. IPv4 only in v0.3; IPv6 stays on the main table. Try before enabling: `quanta-bond routing plan`.
 
 Eligible = NetworkManager type `ethernet|wifi|gsm|wwan|infiniband`, state `connected*`, with ≥1 global-scope, non-link-local address (loopback/169.254/fe80:: filtered out).
 
