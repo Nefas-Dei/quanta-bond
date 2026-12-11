@@ -33,9 +33,21 @@ pub struct WanPlan {
     pub weight_pct: u32,
 }
 
+/// A connected LAN route belonging to some interface, to be installed in
+/// every per-WAN table so LAN destinations stay reachable whichever WAN a
+/// flow hashes to (notably LAN DNS servers: routing 192.168.1.254 out the
+/// USB gateway would silently break name resolution).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtraRoute {
+    pub network: String,
+    pub iface: String,
+    pub src_ip: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RoutingPlan {
     pub wans: Vec<WanPlan>,
+    pub extra_routes: Vec<ExtraRoute>,
 }
 
 impl RoutingPlan {
@@ -168,6 +180,18 @@ pub fn build_plan(ifaces: &[Interface], reports: &[ProbeReport], cfg: &Config) -
         normalize_pcts(&raw)
     };
 
+    let mut extra_routes: Vec<ExtraRoute> = Vec::new();
+    for iface in ifaces {
+        if let Some(src) = iface.ipv4.first() {
+            for net in &iface.networks4 {
+                let er = ExtraRoute { network: net.clone(), iface: iface.name.clone(), src_ip: src.clone() };
+                if !extra_routes.contains(&er) {
+                    extra_routes.push(er);
+                }
+            }
+        }
+    }
+
     let mut wans = Vec::new();
     for (iface, pct) in candidates.iter().zip(pcts.iter()) {
         if *pct == 0 {
@@ -188,11 +212,19 @@ pub fn build_plan(ifaces: &[Interface], reports: &[ProbeReport], cfg: &Config) -
             weight_pct: *pct,
         });
     }
-    RoutingPlan { wans }
+    RoutingPlan { wans, extra_routes }
 }
 
-/// nftables ruleset for a plan. Weighted consistent hashing per new flow,
-/// conntrack-pinned thereafter.
+/// nftables ruleset for a plan.
+///
+/// Empirical design (validated on kernel 6.18, 2026-12-11 — see PLAN.md):
+/// at the `route` OUTPUT hook, conntrack state and transport payloads are
+/// not yet usable for gating assignment, and a changed fwmark triggers a
+/// reroute but the packet still carries the source address chosen by the
+/// initial (main-table) lookup. Therefore: assign a weighted-random mark
+/// to every still-unmarked packet, persist it to conntrack for pinning,
+/// and masquerade marked traffic in postrouting so the source address is
+/// rewritten to the egress interface the fwmark rule selected.
 pub fn nft_ruleset(plan: &RoutingPlan) -> String {
     let mut ranges = String::new();
     let mut acc = 0u32;
@@ -205,15 +237,23 @@ pub fn nft_ruleset(plan: &RoutingPlan) -> String {
             ranges.push_str(&format!(", {}-{} : {:#x}", lo, acc - 1, w.mark));
         }
     }
+    let masquerade: String = plan
+        .wans
+        .iter()
+        .map(|w| format!("\t\tmark {:#x} masquerade\n", w.mark))
+        .collect();
     format!(
         "table ip {NFT_TABLE} {{\n\
         \tchain output {{\n\
         \t\ttype route hook output priority mangle; policy accept;\n\
-        \t\tct state established,related ct mark != 0x0 meta mark set ct mark\n\
-        \t\tip daddr {{ 127.0.0.0/8, 224.0.0.0/4, 255.255.255.255 }} return\n\
-        \t\tct state new ip protocol tcp meta mark set jhash ip saddr . ip daddr . tcp sport mod 100 map {{ {ranges} }} ct mark set meta mark\n\
-        \t\tct state new ip protocol udp meta mark set jhash ip saddr . ip daddr . udp sport mod 100 map {{ {ranges} }} ct mark set meta mark\n\
-        \t\tct state new meta mark set jhash ip saddr . ip daddr . ip protocol mod 100 map {{ {ranges} }} ct mark set meta mark\n\
+        \t\tct mark != 0x0 meta mark set ct mark\n\
+        \t\tip daddr {{ 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10, 224.0.0.0/4, 255.255.255.255 }} return\n\
+        \t\tmeta mark == 0x0 meta mark set numgen random mod 100 map {{ {ranges} }}\n\
+        \t\tct mark set meta mark\n\
+        \t}}\n\
+        \tchain postrouting {{\n\
+        \t\ttype nat hook postrouting priority srcnat; policy accept;\n\
+{masquerade}\
         \t}}\n\
         }}\n"
     )
@@ -238,6 +278,14 @@ pub fn plan_commands(plan: &RoutingPlan) -> Vec<String> {
                 "ip route replace {} dev {} src {} table {}",
                 net, w.iface, w.src_ip, w.table
             ));
+        }
+        for er in &plan.extra_routes {
+            if !w.networks.contains(&er.network) {
+                out.push(format!(
+                    "ip route replace {} dev {} src {} table {}   # LAN route via {}",
+                    er.network, er.iface, er.src_ip, w.table, er.iface
+                ));
+            }
         }
         out.push(format!(
             "ip rule add fwmark {} lookup {} priority {}",
@@ -285,7 +333,12 @@ pub fn apply(plan: &RoutingPlan) -> Result<Vec<String>, String> {
     let load = exec::run("nft", &["-f", path.to_string_lossy().as_ref()]);
     let _ = std::fs::remove_file(&path);
     if !load.success {
-        return Err(format!("nft -f failed: {}", load.stderr.trim()));
+        let hint = if load.stderr.contains("Could not run nft") {
+            " (nft binary not found on PATH: install nftables, or use the NixOS module / flake package wrapper which provides it)"
+        } else {
+            ""
+        };
+        return Err(format!("nft -f failed: {}{hint}", load.stderr.trim()));
     }
     actions.push("loaded nft table ip quanta_bond".to_string());
 
@@ -303,6 +356,22 @@ pub fn apply(plan: &RoutingPlan) -> Result<Vec<String>, String> {
                 "route".to_string(), "replace".to_string(), net.clone(),
                 "dev".to_string(), w.iface.clone(),
                 "src".to_string(), w.src_ip.clone(),
+                "table".to_string(), w.table.to_string(),
+            ];
+            if let Err(e) = run_ok("ip", &to_refs(&args)) {
+                actions.push(format!("warning: {e}"));
+            }
+        }
+        // LAN routes of the other WANs, so e.g. a LAN DNS server stays
+        // reachable through its own interface from any table.
+        for er in &plan.extra_routes {
+            if w.networks.contains(&er.network) {
+                continue; // own LAN route already added above
+            }
+            let args = vec![
+                "route".to_string(), "replace".to_string(), er.network.clone(),
+                "dev".to_string(), er.iface.clone(),
+                "src".to_string(), er.src_ip.clone(),
                 "table".to_string(), w.table.to_string(),
             ];
             if let Err(e) = run_ok("ip", &to_refs(&args)) {
@@ -538,6 +607,28 @@ mod tests {
     }
 
     #[test]
+    fn plan_includes_other_wan_lan_routes() {
+        // Regression: LAN DNS (192.168.1.254) hashed to the USB table was
+        // routed out the wrong gateway and DNS broke while applied.
+        let cfg = Config::default();
+        let mut usb = iface("enp0s20f0u1");
+        usb.ipv4 = vec!["10.249.108.136".to_string()];
+        usb.networks4 = vec!["10.249.108.0/24".to_string()];
+        usb.gateway4 = Some("10.249.108.14".to_string());
+        let mut wifi = iface("wlp3s0");
+        wifi.networks4 = vec!["192.168.1.0/24".to_string()];
+        let ifaces = vec![usb, wifi];
+        let reps = vec![report("enp0s20f0u1", true, 10.0), report("wlp3s0", true, 10.0)];
+        let plan = build_plan(&ifaces, &reps, &cfg);
+        assert!(plan.extra_routes.iter().any(|r| r.network == "192.168.1.0/24" && r.iface == "wlp3s0"));
+        assert!(plan.extra_routes.iter().any(|r| r.network == "10.249.108.0/24" && r.iface == "enp0s20f0u1"));
+        let cmds = plan_commands(&plan).join("\n");
+        // USB table must contain the Wi-Fi LAN route and vice versa.
+        assert!(cmds.contains("192.168.1.0/24 dev wlp3s0 src 192.168.1.75 table 1000"));
+        assert!(cmds.contains("10.249.108.0/24 dev enp0s20f0u1 src 10.249.108.136 table 1001"));
+    }
+
+    #[test]
     fn nft_ruleset_shape() {
         let cfg = Config { strategy: "equal".to_string(), ..Config::default() };
         let ifaces = vec![iface("wlan0"), iface("eth0")];
@@ -545,8 +636,13 @@ mod tests {
         let plan = build_plan(&ifaces, &reps, &cfg);
         let rules = nft_ruleset(&plan);
         assert!(rules.contains("table ip quanta_bond"));
-        assert!(rules.contains("jhash ip saddr . ip daddr . tcp sport mod 100"));
+        assert!(rules.contains("numgen random mod 100 map"));
+        assert!(rules.contains("meta mark == 0x0"));
         assert!(rules.contains("ct mark set meta mark"));
+        assert!(rules.contains("masquerade"));
+        // Private/LAN destinations (incl. LAN DNS servers) stay unmarked.
+        assert!(rules.contains("192.168.0.0/16"));
+        assert!(rules.contains("10.0.0.0/8"));
         assert!(rules.contains("0-49 : 0x2") || rules.contains("0-49 : 0x1"));
         assert!(rules.contains("50-99 :"));
         let cmds = plan_commands(&plan);

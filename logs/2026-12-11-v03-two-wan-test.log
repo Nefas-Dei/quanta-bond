@@ -346,3 +346,62 @@ NOT TESTED on host: actual  — sudo needs a password in this
         sudo quanta-bond reset-routing                             (rollback)
 Host check after all tests: no fwmark rules, no quanta_bond nft table — host routing untouched.
 ======================================================================
+
+======================================================================
+8. HOST APPLY ITERATIONS (v0.3.0 -> v0.3.2) — user ran sudo/nix by hand
+======================================================================
+8.1 `sudo quanta-bond ...` -> "command not found": binary was never
+    installed system-wide; `nix run .` only affects that command's PATH
+    and sudo resets PATH anyway. FIX (flake): wrapProgram prefixes the
+    package PATH with iproute2/procps/iputils/nftables/networkmanager/
+    coreutils/glibc, so `sudo nix run . -- routing apply` also works.
+8.2 `routing apply` ran despite conservative config (docs said gate
+    required, code did not check). FIX: apply now refuses unless
+    routing_enabled=true and routing_mode != conservative (exit 1,
+    explains what to set). Covered by integration test.
+8.3 First host apply BROKE DNS (getent failed, curl to hostnames
+    failed): flows hashed to the USB table routed LAN DNS server
+    192.168.1.254 out the USB gateway. Rolled back immediately.
+    FIX: (a) never mark private/LAN destinations in nft output chain,
+    (b) install every WAN's connected LAN routes into every per-WAN
+    table. Regression test added (plan_includes_other_wan_lan_routes).
+8.4 Deeper routing bug: with jhash marking, IPv4 flows followed the
+    main table (USB, metric 100) despite conntrack marks being set, and
+    a constant-mark experiment timed out. Root causes found by
+    controlled experiments (minimal nft chains + interface counters):
+    - At the `route` OUTPUT hook the routing decision uses fields that
+      are not populated yet (conntrack state / transport payloads), so
+      ct-gated and sport-hash rules cannot steer the initial lookup.
+    - When a mark change does reroute, the packet still carries the
+      source address from the initial main-table lookup; without
+      masquerade the replies never arrive (connect timeouts).
+    FIX (validated piecewise, then end-to-end): restore ct mark ->
+    return for private/LAN dst -> `meta mark == 0` weighted-random
+    assignment (numgen + map) -> save ct mark -> masquerade per-mark in
+    postrouting. Established flows stay pinned to their WAN.
+8.5 Note: two "all traffic on Wi-Fi" runs during diagnosis were test
+    artifacts — curl preferred IPv6 (only Wi-Fi has public v6; v0.3
+    balancing is IPv4-only by design), and Cloudflare speed endpoint
+    began returning HTTP 429 after repeated tests. Final tests used
+    `curl -4` against mirrors.kernel.org range requests.
+
+======================================================================
+9. FINAL HOST TEST (v0.3.2, real apply, weighted wifi=3 usb=1)
+======================================================================
+apply: loaded nft table ip quanta_bond; USB->table1000/mark0x1/25%,
+       WiFi->table1001/mark0x2/75%; state saved. Exit 0.
+DNS while applied: OK. example.com: HTTP/2 200.
+Traffic: 12 parallel IPv4 downloads x 10 MB = 120 MB, all complete.
+  USB    rx 521891654 -> 553131290   delta +31,239,636  (24.8%)
+  WiFi   rx 5156910508 -> 5251548825 delta +94,638,317  (75.2%)
+  Configured split 25/75 — measured split matches within noise.
+Rollback: reset-routing removed rules/tables/nft table; pre-test
+  state restored exactly (no /etc/quanta-bond config existed before
+  the test; the temporary test config was removed afterwards).
+  Post-rollback: no fwmark rules, nft table absent, DNS OK,
+  stats show routing inactive/conservative.
+VERDICT: PASS — v0.3 multi-WAN load balancing works on live hardware
+  (Wi-Fi + USB tether) with weighted distribution, DNS intact, and
+  clean rollback. Single-flow aggregation remains v0.5 (remote
+  endpoint) work, as designed.
+======================================================================

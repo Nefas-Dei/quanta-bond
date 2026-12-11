@@ -1,6 +1,6 @@
 [package]
 name = "quanta-bond"
-version = "0.3.0"
+version = "0.3.2"
 edition = "2021"
 description = "Automatic MPTCP endpoint manager for Linux"
 license = "MIT"

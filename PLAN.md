@@ -157,11 +157,18 @@ This is the OpenWrt/mwan3-proven pattern, adapted to a NetworkManager laptop cli
   marks *new* locally-originated connections and saves the mark to conntrack;
   established packets restore it (`ct mark` → `meta mark`). This pins every
   flow to one WAN for its lifetime — no mid-flow path flapping.
-- New-flow assignment uses nftables consistent hashing
-  (`jhash ip saddr . ip daddr . tcp sport mod 100` for TCP, `udp sport` for
-  UDP, address/protocol hash as fallback, each + a `map` of weighted mark
-  ranges), giving weighted distribution that is stable per flow and
-  changes only when the healthy set/weights change.
+- New-flow assignment uses weighted random marking
+  (`numgen random mod 100` + a `map` of weighted mark ranges), persisted to
+  conntrack so established packets keep their WAN. *Empirical correction
+  (2026-12-11, kernel 6.18):* consistent hashing on transport payloads does
+  not work at the `route` OUTPUT hook — conntrack/transport fields are not
+  usable when the routing decision is made, so hashed marks never steer
+  (measured: flows followed the main table despite being marked). Random
+  assignment at lookup + conntrack pinning afterwards also distributes
+  flows to the *same* destination across WANs. Marked traffic is
+  masqueraded in postrouting, because a rerouted packet still carries the
+  source address from the initial main-table lookup (without masquerade,
+  replies to the non-main WAN never arrive — also measured).
 - `ip rule` entries (`fwmark 0x<slot> lookup <table>`, priority `10000+slot`,
   i.e. evaluated before the main table at 32766) steer marked traffic.
 - Health checks (gateway ping + internet probe + DNS check, with

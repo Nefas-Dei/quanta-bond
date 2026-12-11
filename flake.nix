@@ -19,23 +19,39 @@
         pkgs:
         pkgs.rustPlatform.buildRustPackage {
           pname = "quanta-bond";
-          version = "0.3.0";
+          version = "0.3.2";
 
           src = self;
           cargoLock.lockFile = ./Cargo.lock;
 
-          # Runtime tools the binary shells out to (nmcli, ip, sysctl, id).
-          # They are NOT linked in - the binary execs them by name, so they
-          # must be on PATH at runtime. On NixOS the module below puts them
-          # in environment.systemPackages; for `nix run` / `nix profile`
-          # installs they are pulled in via the wrapper in postInstall by
-          # being present in the user's PATH, and NixOS/typical desktops
-          # already provide them. See GUIDE.md "Runtime dependencies".
-          nativeBuildInputs = [ pkgs.installShellFiles ];
+          # Runtime tools the binary shells out to (nmcli, ip, sysctl, ping,
+          # nft, id, timeout, getent). They are NOT linked in - the binary
+          # execs them by name - so the installed binary is wrapped with this
+          # PATH prefix. Without the wrapper, `nix run . -- routing apply`
+          # (and especially `sudo nix run . ...`, where sudo resets PATH)
+          # fails with "Could not run nft/ip/..." errors.
+          nativeBuildInputs = [
+            pkgs.installShellFiles
+            pkgs.makeWrapper
+          ];
 
           postInstall = ''
             installManPage man/quanta-bond.1
             install -Dm644 GUIDE.md $out/share/doc/quanta-bond/GUIDE.md
+            wrapProgram $out/bin/quanta-bond --prefix PATH : ${
+              lib.makeBinPath (
+                with pkgs;
+                [
+                  iproute2
+                  procps
+                  iputils
+                  nftables
+                  networkmanager
+                  coreutils
+                  glibc
+                ]
+              )
+            }
           '';
 
           meta = {

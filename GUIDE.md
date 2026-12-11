@@ -103,7 +103,7 @@ failure_threshold = 3            # consecutive failures before a WAN is excluded
 recovery_threshold = 2           # consecutive successes before it rejoins
 ```
 
-With ≥2 healthy WANs and `routing_mode = "auto"`, new connections are marked (nft hash → weighted range), pinned by conntrack, and steered by `fwmark` rules into per-WAN tables. With <2 healthy WANs nothing is applied — the main table handles everything. `failover` = first healthy interface in `iface_priorities` takes all new traffic. IPv4 only in v0.3; IPv6 stays on the main table. Try before enabling: `quanta-bond routing plan`.
+With ≥2 healthy WANs and `routing_mode = "auto"`, new connections are marked (weighted random → mark range), pinned by conntrack, steered by `fwmark` rules into per-WAN tables, and masqueraded on egress so the source address matches the selected WAN (required after rerouting — see PLAN.md empirical note). Traffic to private/LAN destinations (incl. LAN DNS servers) is never marked and always uses the main table. With <2 healthy WANs nothing is applied — the main table handles everything. `failover` = first healthy interface in `iface_priorities` takes all new traffic. IPv4 only in v0.3; IPv6 stays on the main table. Try before enabling: `quanta-bond routing plan`.
 
 Eligible = NetworkManager type `ethernet|wifi|gsm|wwan|infiniband`, state `connected*`, with ≥1 global-scope, non-link-local address (loopback/169.254/fe80:: filtered out).
 

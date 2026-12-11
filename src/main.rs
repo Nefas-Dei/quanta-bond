@@ -336,6 +336,14 @@ fn routing_command(args: &[String]) {
             }
         }
         "apply" => {
+            if !config.routing_active() {
+                eprintln!(
+                    "error: routing is not enabled in config (routing_enabled=false or routing_mode=\"conservative\" in {})",
+                    config::config_path().display()
+                );
+                eprintln!("enable it there first, e.g.: routing_enabled = true, routing_mode = \"auto\"");
+                std::process::exit(1);
+            }
             let ifaces = net::discover(&config);
             let reports = health::probe_all(&ifaces, &config);
             let plan = routing::build_plan(&ifaces, &reports, &config);
