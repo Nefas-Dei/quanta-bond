@@ -1,6 +1,7 @@
 # Rust build artifacts and dependency caching
 /target/
-Cargo.lock
+# Cargo.lock is intentionally tracked: the Nix flake and reproducible
+# builds (cargoLock.lockFile) need it in the source tree/git.
 
 # IDE and Editor files
 .idea/

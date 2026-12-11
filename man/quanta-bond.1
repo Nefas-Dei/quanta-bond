@@ -1,0 +1,89 @@
+.TH QUANTABOND 1 "December 2026" "quanta-bond 0.2.0" "User Commands"
+.SH NAME
+quanta-bond \- automatic MPTCP endpoint manager for Linux
+.SH SYNOPSIS
+.B quanta-bond
+[\fIcommand\fR]
+.SH DESCRIPTION
+.B quanta-bond
+discovers NetworkManager connections (Wi-Fi, Ethernet, USB tethering,
+WWAN), lists their global IPv4/IPv6 addresses, shows the kernel MPTCP
+state, and \- when explicitly enabled in the configuration \- keeps
+MPTCP endpoints registered for those addresses, removing only endpoints
+it previously owned when they go stale. NetworkManager remains in
+control of routing, DNS and connection activation: quanta-bond never
+changes default routes, connection priorities or DNS in this version.
+.PP
+See
+.B GUIDE.md
+(in the source tree, and $out/share/doc/quanta-bond/GUIDE.md when built
+with Nix) for the full guide: installation on NixOS and other systems,
+the road map to genuine multi-WAN bonding (v0.3\-v0.5), and an honest
+explanation of why single-flow speed aggregation needs a remote
+MPTCP-capable endpoint, as used by tools such as Speedify and
+OpenMPTCProuter.
+.SH COMMANDS
+.TP
+.B status
+Default command. Devices, discovered interfaces, IPv4 default routes and
+MPTCP state/endpoints/limits.
+.TP
+.B interfaces
+NetworkManager devices plus discovered interfaces with addresses.
+.TP
+.B mptcp
+Kernel MPTCP switch, endpoints and limits.
+.TP
+.B watch
+Poll network state every
+.I reconcile_interval_secs
+seconds, print changes, and reconcile endpoints when management is
+enabled. This is what the systemd service runs.
+.TP
+.B reconcile
+Run a single endpoint reconciliation pass.
+.TP
+.B doctor
+Report MPTCP enablement, root privileges, config/state paths, whether
+management is enabled, and endpoint listing health.
+.TP
+.B config [show|path|init]
+Show, print the path of, or create the default configuration at
+/etc/quanta-bond/config.toml (override with $QUANTA_BOND_CONFIG).
+.TP
+.B help, version
+Show help / version.
+.SH CONFIGURATION
+Default path: \fB/etc/quanta-bond/config.toml\fR (TOML). State:
+\fB/var/lib/quanta-bond/state.json\fR (override both with
+$QUANTA_BOND_CONFIG / $QUANTA_BOND_STATE). Management is disabled by
+default (auto_manage=false, conservative_mode=true). To enable:
+.RS
+.nf
+auto_manage = true
+conservative_mode = false
+endpoint_flags = ["subflow"]
+reconcile_interval_secs = 5
+.fi
+.RE
+.SH REQUIREMENTS
+Linux with NetworkManager and nmcli, iproute2 (ip), procps (sysctl, id),
+a kernel with MPTCP enabled (net.mptcp.enabled=1), and root privileges
+for endpoint changes. Rust/Cargo only to build from source.
+.SH FILES
+.TP
+.I /etc/quanta-bond/config.toml
+Configuration.
+.TP
+.I /var/lib/quanta-bond/state.json
+Endpoints owned by quanta-bond (the only ones it will ever delete).
+.TP
+.I GUIDE.md
+Full installation and architecture guide (all operating systems).
+.SH SEE ALSO
+.BR nmcli (1),
+.BR ip (8),
+.BR sysctl (8),
+.BR systemd (1)
+.PP
+Project plan (v0.2\-v0.5 road map): PLAN.md in the source tree.

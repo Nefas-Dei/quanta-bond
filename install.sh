@@ -4,7 +4,9 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 if ! command -v cargo >/dev/null 2>&1; then
-  echo "Rust/Cargo is required. Install it with: sudo pacman -S rust"
+  echo "Rust/Cargo is required to build from source."
+  echo "  Arch: sudo pacman -S rust | Debian/Ubuntu: sudo apt install cargo rustc"
+  echo "  Fedora: sudo dnf install cargo rustc | Nix/NixOS: nix develop (see GUIDE.md)"
   exit 1
 fi
 

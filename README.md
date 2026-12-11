@@ -36,6 +36,19 @@ From this directory:
 ./install.sh
 ```
 
+**Nix/NixOS (flakes):**
+
+```bash
+nix run . -- status            # try without installing
+nix profile install .          # install the binary
+nix develop                    # dev shell (cargo + nmcli/ip/sysctl)
+```
+
+As a NixOS service, enable the flake's module (`services.quanta-bond.enable = true;`).
+Full per-OS instructions (NixOS, Arch, Debian/Ubuntu, Fedora, generic Linux,
+macOS/Windows caveats), the man-style reference, and the v0.3–v0.5 bonding
+road map are in **[GUIDE.md](GUIDE.md)**; the short man page is `man/quanta-bond.1`.
+
 ## Commands
 
 ```bash
