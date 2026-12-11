@@ -144,6 +144,14 @@ Inspect the existing codebase before making changes. Preserve working v0.1 funct
 
 Build on the completed and tested v0.2 implementation.
 
+### Status
+
+**Implemented in v0.3.2 and hardware-validated (2026-12-11, Wi-Fi + USB
+tether):** weighted distribution measured 24.8%/75.2% for a configured
+25/75 split over 12 parallel IPv4 downloads; DNS intact while applied;
+rollback via `reset-routing` leaves the main table byte-identical.
+Full evidence: `logs/2026-12-11-v03-two-wan-test.log` §8–9.
+
 ### Architecture decision (recorded 2026-12, after research)
 
 **Chosen for v0.3 — policy-based routing with fwmark + conntrack, marked via nftables.**
@@ -184,6 +192,58 @@ This is the OpenWrt/mwan3-proven pattern, adapted to a NetworkManager laptop cli
 | Source-address rules only (`ip rule from <src>`) | Insufficient alone | Works as fallback for unmarked traffic, but cannot distribute one host's flows by policy |
 | nftables NAT/SNAT steering only | Rejected for now | NAT changes addresses after routing decisions; marking must happen before NAT. Needed later for router/NAT mode (v0.4+) |
 | `tc`/eBPF steering | Research track (v0.4+) | Powerful for per-app/cgroup classification, but higher complexity/fragility; revisit for v0.4 §3–4 |
+
+### v0.3.2 empirical findings (hardware, kernel 6.18 — read before touching routing.rs)
+
+Controlled experiments with minimal nft chains + interface counters
+established kernel behaviour that contradicts the obvious designs:
+
+1. **Assignment cannot be ct/transport-gated.** At the `route` OUTPUT
+   hook the routing decision is made with conntrack/transport fields not
+   yet usable: rules gated on `ct state new` or hashing `tcp sport`
+   never steer the initial lookup (flows followed the main table despite
+   conntrack marks being set afterwards). Assignment must be
+   ct-independent (`meta mark == 0` + weighted random); conntrack is
+   used afterwards to *pin* the chosen mark (`ct mark set` at
+   LOCAL_OUT, restore-first ordering for established packets).
+2. **Reroute keeps the initial source address.** Changing the fwmark
+   reroutes the packet, but it still carries the saddr from the initial
+   main-table lookup — replies to the non-main WAN never arrive
+   (measured: constant-mark reroute without masquerade = connect
+   timeouts). Per-mark `masquerade` in postrouting is therefore
+   mandatory, not optional.
+3. **LAN destinations must bypass marking.** Hashing/randomising flows
+   to LAN IPs (notably DNS servers on the *other* LAN) breaks them.
+   Private/LAN destinations return unmarked; every per-WAN table also
+   carries all WANs' connected routes.
+4. **Packaging:** the binary execs `nft`/`ping`/`nmcli` by name; under
+   `sudo`/`nix run` the PATH is empty — the flake package wraps PATH,
+   the NixOS module installs the tools system-wide.
+5. **Test-method lessons:** curl prefers IPv6 (only Wi-Fi had public
+   v6) making IPv4 balancing invisible — always test with `curl -4`;
+   cumulative `/sys` byte counters beat rounded `stats` shares for
+   measuring splits; Cloudflare's speed endpoint rate-limits (429)
+   under repeated testing — use repository mirrors with Range requests.
+
+**Known limitations carried into v0.4+:** IPv4-only balancing (IPv6
+stays on the main table); assignment is weighted-random per new flow
+(no per-destination affinity mode); flows already open when balancing
+is applied may be disturbed (they keep their cached route until they
+reconnect — new flows are always correct).
+
+### New stage candidates discovered from these findings
+
+- **IPv6 balancing:** `ip6` route tables + fwmark rules + `ip6` nft
+  chain mirroring the v4 design (same masquerade caveat, plus NDP/
+  privacy-address considerations).
+- **Sticky-by-destination mode:** optional assignment strategy for
+  users who want same-destination affinity (CDN pinning) — needs a
+  design that works at lookup time (e.g. hash on destination only,
+  which *is* available then, accepting per-destination buckets).
+- **Per-application routing (v0.4 §3–4):** cgroup/socket marks applied
+  *before* our assignment rule (socket mark must win over random).
+- **Router/NAT mode:** PREROUTING marking + SNAT (mwan3-style) to share
+  the balanced link with LAN devices; reuses the masquerade machinery.
 
 **Retained for later, advanced stages** (one backend now, more later — the
 balancer is implemented behind a small internal "plan" abstraction so new

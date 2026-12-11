@@ -478,10 +478,18 @@ pub fn show() -> String {
     let rules = exec::run("ip", &["rule", "show"]);
     let ours: Vec<&str> = rules.stdout.lines().filter(|l| l.contains("fwmark")).collect();
     out.push_str(&format!("fwmark rules: {}\n", if ours.is_empty() { "none".to_string() } else { ours.join("\n  ") }));
-    out.push_str(&format!(
-        "nft table ip {NFT_TABLE}: {}\n",
-        if exec::run("nft", &["list", "table", "ip", NFT_TABLE]).success { "present" } else { "absent" }
-    ));
+    let nft_list = exec::run("nft", &["list", "table", "ip", NFT_TABLE]);
+    let nft_state = if nft_list.success {
+        "present"
+    } else if nft_list.stderr.contains("Could not run nft") {
+        "unknown (nft not on PATH)"
+    } else if nft_list.stderr.contains("No such file") {
+        "absent"
+    } else {
+        // e.g. non-root: nft cannot read tables; don't claim "absent".
+        "unknown (re-run with sudo to read nft state)"
+    };
+    out.push_str(&format!("nft table ip {NFT_TABLE}: {nft_state}\n"));
     out
 }
 
