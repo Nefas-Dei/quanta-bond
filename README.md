@@ -187,6 +187,8 @@ Quanta Bond — code and documentation — is released under the
 text and [DEPENDENCIES.md](DEPENDENCIES.md) for the licenses of every
 build/runtime dependency (all free software; no proprietary
 dependencies). AI-assistance disclosure: [AI_USAGE.md](AI_USAGE.md).
+Contributions welcome — see [CONTRIBUTING.md](CONTRIBUTING.md)
+(newcomers: start with issues labelled `good first issue`).
 
 ## Uninstall
 
