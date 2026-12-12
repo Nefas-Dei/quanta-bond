@@ -4,6 +4,8 @@ version = "0.3.3"
 edition = "2021"
 description = "Automatic MPTCP endpoint manager for Linux"
 license = "Apache-2.0"
+homepage = "https://github.com/Nefas-Dei/quanta-bond"
+repository = "https://github.com/Nefas-Dei/quanta-bond"
 
 [[bin]]
 name = "quanta-bond"

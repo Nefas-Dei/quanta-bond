@@ -56,6 +56,7 @@
 
           meta = {
             description = "Automatic MPTCP endpoint manager for Linux";
+            homepage = "https://github.com/Nefas-Dei/quanta-bond";
             license = lib.licenses.asl20; # Apache-2.0 (nixpkgs name; there is no `apache2` attr)
             mainProgram = "quanta-bond";
             platforms = lib.platforms.linux;

@@ -186,7 +186,7 @@ Quanta Bond — code and documentation — is released under the
 **Apache License, Version 2.0**. See [LICENSE](LICENSE) for the full
 text and [DEPENDENCIES.md](DEPENDENCIES.md) for the licenses of every
 build/runtime dependency (all free software; no proprietary
-dependencies).
+dependencies). AI-assistance disclosure: [AI_USAGE.md](AI_USAGE.md).
 
 ## Uninstall
 

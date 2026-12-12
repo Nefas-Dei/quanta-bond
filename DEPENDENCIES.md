@@ -176,6 +176,14 @@ apt show iproute2 nftables iputils procps network-manager | grep -i "^License\|H
 # Arch: pacman -Si <package>  |  Fedora: dnf info <package>
 ```
 
+**Keeping this file accurate:** whenever dependencies change
+(`Cargo.lock`, `flake.lock`, or the runtime tool set), regenerate the
+crate license list with the `cargo metadata` command above, update the
+tables in this file in the same commit, and re-check that `Cargo.toml`
+(`license`, `homepage`, `repository`), `flake.nix` (`meta.license`,
+`meta.homepage`), the `LICENSE` file, and the SPDX headers in the
+sources still agree.
+
 ## License of this project
 
 Quanta Bond (code and documentation, including this file) is released
