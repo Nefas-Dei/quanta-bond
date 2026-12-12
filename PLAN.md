@@ -152,6 +152,13 @@ tether):** weighted distribution measured 24.8%/75.2% for a configured
 rollback via `reset-routing` leaves the main table byte-identical.
 Full evidence: `logs/2026-12-11-v03-two-wan-test.log` §8–9.
 
+**v0.3.3 (below) fixes a failover bug found in v0.3.2 after that
+validation:** `routing::apply` with fewer than two healthy WANs used to
+return "routing unchanged" while a previously applied nft table and
+fwmark rules were still loaded, so new flows kept being marked towards
+the dead WAN. The v0.3.2 measurements above remain valid for the
+two-WAN balanced case; the failover case is corrected in v0.3.3.
+
 ### Architecture decision (recorded 2026-12, after research)
 
 **Chosen for v0.3 — policy-based routing with fwmark + conntrack, marked via nftables.**
@@ -180,8 +187,11 @@ This is the OpenWrt/mwan3-proven pattern, adapted to a NetworkManager laptop cli
 - `ip rule` entries (`fwmark 0x<slot> lookup <table>`, priority `10000+slot`,
   i.e. evaluated before the main table at 32766) steer marked traffic.
 - Health checks (gateway ping + internet probe + DNS check, with
-  failure/recovery hysteresis) decide which WANs are in the hash ring;
-  re-applying = regenerating the nft table + rules transactionally.
+  failure/recovery hysteresis) decide which WANs are eligible to receive
+  new flows (weighted-random assignment, conntrack-pinned — there is no
+  hash ring in the shipped design; see the empirical findings above);
+  re-applying = regenerating the nft table + rules transactionally
+  (single `nft -f -` swap, see v0.3.3 below).
 
 **Why not the alternatives (for v0.3):**
 
@@ -415,6 +425,61 @@ Version 0.3 is complete when separate network flows can reliably use multiple in
 
 Do not claim that a single download will achieve the combined speed of both connections.
 
+### v0.3.3 — "Harden what exists" (failover correctness release)
+
+No new features. This release exists because review found that the
+v0.3.2 failover path was broken, and that the surrounding lifecycle
+(stop/crash cleanup, reload atomicity) had matching gaps.
+
+- [x] **Failover fix (the release blocker).** In `routing::apply`, the
+  `< 2 healthy WANs` branch used to return "routing unchanged" — but any
+  previously applied nft table, fwmark rules and per-WAN tables were
+  still loaded. With a 25/75 split, ~75% of new flows kept being marked
+  to the now-dead WAN and timed out (e.g. phone tether unplugged). The
+  branch now calls `reset_inner()`, tears down everything Quanta Bond
+  installed, clears the persisted routing record, and leaves the main
+  table in control: one healthy WAN means no marking at all.
+- [x] **Atomic nft reload.** Reloads were delete-then-load via a fixed
+  `/tmp/quanta-bond.nft` path, leaving a window with no marking. They
+  are now a single payload on stdin — `table ip quanta_bond {}`
+  (pre-create, so the delete succeeds on first apply) + `delete table
+  ip quanta_bond` + the new table — committed by one `nft -f -`
+  transaction. Piping on stdin also removes the fixed temp path as
+  root (correctness under `sudo`, not just hygiene under the service's
+  `PrivateTmp`).
+- [x] **Stop hook in both service definitions.** The systemd unit and
+  the NixOS module now set
+  `ExecStopPost=-…/quanta-bond reset-routing`, so stopping or crashing
+  the daemon removes applied marking instead of leaving it running
+  with no health checks behind it. `watch` additionally handles
+  SIGTERM/SIGINT itself (flag + cleanup + exit) for hand-run use;
+  ExecStopPost remains the backstop for SIGKILL/crash. `reset-routing`
+  is idempotent and only ever touches Quanta Bond-owned state.
+- [x] **Root-gated integration test.** `apply → reset →
+  main-table-identical` (plus: nft table present after apply, no
+  fwmark rules to tables 1000–1015 after reset), skipped unless run as
+  root on a host where the plan actually applies (≥ 2 healthy WANs).
+  Config/state are redirected to a temp dir, and reset always runs
+  before assertions so a failure cannot strand applied routing.
+- [x] **Docs drift:** stale "hash ring" / consistent-hashing wording in
+  this plan, `GUIDE.md` and `routing.rs` corrected to the shipped
+  weighted-random + conntrack-pinning design.
+- [ ] **Hardware failover test (manual, before calling v0.3 done):**
+  with both WANs up and a 25/75-weighted balance applied, start
+  parallel IPv4 downloads (`curl -4`, Range requests against a mirror
+  that tolerates them — see the test-method lessons above) and confirm
+  the split from `/sys` interface counters. Mid-download, pull the USB
+  tether cable. Expected: flows on the dead path fail/retry, new flows
+  succeed entirely on Wi-Fi promptly after the failure threshold, and
+  the dead interface's counters stop growing for new flows. Reconnect
+  the tether and confirm it rejoins only after the recovery threshold.
+  Record the run in `logs/` like the 2026-12-11 test.
+
+Completion criteria for v0.3.3: falling to one healthy WAN removes all
+Quanta Bond marking within one probe cycle; stopping the service (or
+killing `watch`) leaves no stale marking; reloads never pass through a
+no-marking window; the root-gated test passes on hardware.
+
 ---
 
 # Quanta Bond — Version 0.4
@@ -633,6 +698,13 @@ Document the server's installation and security requirements.
 
 ### 4. Security
 
+> **Superseded in detail by "Quanta Security Architecture" at the end of
+> this document (pre-v1.0 research track):** threat model, standardised
+> algorithms (including post-quantum candidates), device admission,
+> release signing and key management are specified there. The research
+> issues in that section must be resolved before this section is
+> implemented. The summary below still applies.
+
 Implement:
 - Strong client authentication.
 - Encrypted tunnel traffic.
@@ -768,3 +840,261 @@ Version 0.5 is complete only when:
 - The security model is documented.
 
 If genuine aggregation cannot be implemented with the selected architecture, explain exactly why and propose a technically valid alternative. Never substitute ordinary multi-WAN load balancing and call it MPTCP bonding.
+
+---
+
+# Quanta Bond — Pre-v1.0 Research Track
+## Quanta Security Architecture: signatures, encryption, authentication, device admission
+
+### Status and rules for this track
+
+- **Planning and research only. Do not implement cryptographic features
+  yet** — and do not leave security as an afterthought either. Every
+  item below is a research question to answer *before* the v0.5 remote
+  endpoint (or any release-signing practice) is built on top of it.
+- This is a **project-wide security initiative**, not just a tunnel
+  feature. If the conventions chosen here (release signing, key
+  handling, verification) settle well, other Nefas-Dei projects should
+  be able to adopt them.
+- It is a **gate for v1.0** (see the v1.0 stub at the end): v1.0 must
+  not ship a remote endpoint that is unauthenticated or unencrypted,
+  and the remote-endpoint work in v0.5 §4 must follow whatever this
+  track decides.
+
+### Threat model (what "protected" must mean)
+
+Protected against:
+
+- **Passive capture.** Someone on any path — shared Wi-Fi, LAN, ISP,
+  either WAN link — records our packets. Tunnel traffic must stay
+  confidential and forward-secret: decrypting a later-compromised key
+  must not decrypt earlier captures.
+- **Active tampering / man-in-the-middle** between client and remote
+  endpoint: modification, impersonation of either side, and
+  downgrade to weaker/older settings.
+- **Unknown or rogue devices.** A device that is not on the approved
+  list must not be able to join the bond, use the remote endpoint as a
+  relay, or impersonate an approved client (and vice versa: the
+  client must verify the server).
+- **Replay.** Captured handshake/session messages must not be reusable
+  to rejoin, re-authenticate, or re-spend a session.
+- **Supply chain.** Tampered or spoofed release artifacts (binaries,
+  install paths) must be detectable before they run.
+- **Revoked/compromised device keys** continuing to connect after
+  revocation.
+
+Honest limits (document these for users, don't oversell):
+
+- A compromised endpoint is compromised; cryptography protects data
+  *in transit*, not data on a seized machine.
+- Observers still see metadata: endpoints, timing, packet sizes.
+  This track does not claim anonymity.
+- Encryption covers the **client ↔ remote endpoint leg**. Traffic
+  beyond the remote endpoint to its final destination depends on that
+  destination's own security (typically TLS). Local-only mode
+  (v0.3/v0.4) has no remote tunnel and therefore nothing here to
+  encrypt — local load balancing must never be marketed as encrypted.
+- MPTCP is a multipath **transport**, not an encryption protocol.
+  Bonding with MPTCP and encrypting are separate layers, both needed.
+
+### The distinct concepts (don't conflate them)
+
+| Concept | Purpose | Potential use in Quanta Bond |
+|---|---|---|
+| Digital signatures | Prove authenticity and integrity | Verify official releases; authenticate handshake transcripts |
+| Encryption | Protect data from interception | Encrypt client ↔ remote-endpoint tunnel traffic |
+| Authentication | Establish who is connecting | Mutually authenticate client device and remote server; reject unknown devices |
+| Key management | Generate, store, rotate and revoke keys | Manage per-device and per-server identities |
+| Replay protection | Prevent reuse of captured messages | Protect handshake and session establishment |
+| Integrity verification | Detect unauthorised modification | Verify artifacts, and (where it earns its keep) config/state |
+
+### Non-negotiable principles
+
+- **No proprietary cryptography.** Don't create a "Quanta Encryption
+  Algorithm", "Quanta Signature Protocol" or "Quanta Secure Cipher".
+  We may write our own *protocol specification and implementation
+  around* standard primitives — never invent the primitives.
+- **Standardised algorithms and audited libraries only** (see the
+  toolbox below), with published test vectors and constant-time
+  implementations.
+- **No hardcoded credentials or shared secrets**, anywhere, ever.
+  Every device and server gets its own keypair.
+- **Mutual authentication by default.** The server verifies the
+  client *and* the client verifies the server, pinned at setup time.
+- **Fail closed.** Unknown device, unverifiable signature, expired or
+  revoked key, or a negotiated algorithm outside the allowlist means
+  *refuse*, never "warn and continue".
+
+### Standards toolbox (candidates to evaluate, not decisions)
+
+| Standard / technology | Purpose | Notes |
+|---|---|---|
+| **ML-KEM (FIPS 203)** | Post-quantum key establishment | NIST-standardised; quantum-resistant shared-secret establishment |
+| **ML-DSA (FIPS 204)** | Post-quantum digital signatures | NIST-standardised; signature sizes in the low-KB range — handshake cost must be measured on tethered links |
+| **SLH-DSA (FIPS 205)** | Hash-based post-quantum signatures | NIST-standardised, conservative assumptions, but large signatures (up to tens of KB) — unlikely for handshakes, possible for offline release signing |
+| **Ed25519 (RFC 8032)** | Classical digital signatures | Compact, fast, mature; **not** quantum-resistant. A reasonable conventional choice for release signing today |
+| **TLS 1.3 (RFC 8446)** | Encrypted, mutually authenticated transport | Strong candidate for the client-server tunnel: forward secrecy, server authentication, optional client authentication (mTLS). Over an MPTCP stream socket the subflows are below TLS and invisible to it — to be confirmed in research |
+| **WireGuard** | Modern VPN design study | Public-key peer identity model worth studying; its UDP transport cannot simply be substituted for an MPTCP/TCP tunnel |
+| **Sigstore** | Artifact signing and build provenance | Candidate for trustworthy release distribution (keyless OIDC signing + transparency log, or with existing keys) |
+
+Primary references: NIST FIPS 203/204/205; Rescorla (2018), RFC 8446
+(TLS 1.3); Josefsson & Liusvaara (2017), RFC 8032 (EdDSA);
+Donenfeld (2020), WireGuard; Sigstore documentation.
+
+### Candidate directions to evaluate during research
+
+These are hypotheses to test, **not** chosen designs:
+
+1. **TLS 1.3 with mutual authentication** as the tunnel layer over
+   MPTCP, with device identity carried as client certificates or
+   pinned raw public keys (private-CA vs self-signed-pinned is an open
+   question for a self-hosted, single-user product). Key questions:
+   Rust TLS stack maturity (e.g. rustls), its post-quantum group
+   roadmap, and how certificate/key pinning UX works for pairing.
+2. **A Noise/WireGuard-style static-identity handshake** (per-device
+   static keypairs, transcript authentication, forward-secret
+   session keys). Key question: a custom protocol composition carries
+   a heavy review burden — is there an audited implementation, and
+   would independent review be obtained before v1.0?
+3. **Hybrid classical + post-quantum cryptography during migration.**
+   Investigate hybrid key establishment (e.g. classical X25519 +
+   ML-KEM combiners as standardised/pre-standardised for TLS) and
+   possibly dual/hybrid signatures, so that traffic is secure if
+   *either* component holds. The negotiation must be downgrade-proof:
+   once post-quantum is negotiated, silent fallback to classical-only
+   must be impossible, and the algorithm allowlist policy is a
+   research decision, not an implementation detail.
+
+Decision criteria for every candidate: FIPS/standard status and
+implementation audit status (including FIPS-validated modules where
+available); Rust library maturity and maintenance; key/signature
+sizes and handshake round-trips on lossy, high-latency tethered links
+(measure, don't guess — ML-DSA/SLH-DSA sizes may rule options in or
+out); side-channel resistance; published test vectors and interop;
+licence.
+
+### Device admission: rejecting unknown devices
+
+- Each device generates its **own identity keypair locally** (OS
+  CSPRNG); private keys never leave the device and are never shared.
+- **Pairing ceremony:** the server operator explicitly approves a
+  device by its public-key fingerprint, compared out-of-band (e.g.
+  short fingerprint shown on both ends / QR), SSH-style. Unapproved
+  devices get no relay traffic — connection refused or quarantined,
+  and logged.
+- The client likewise **pins the server's identity at setup** and
+  refuses to tunnel to anything else claiming the name.
+- **Revocation:** removing a device's key must immediately refuse new
+  sessions (and the treatment of already-open sessions is a research
+  question). Rotation/expiry must be possible without re-pairing
+  everything by hand.
+- CLI surface is TBD by research (something like `bond devices`,
+  `bond approve`, `bond revoke`), and `bond status` must make the
+  admission state legible: who is approved, who was refused, whose
+  key was revoked.
+- Same model for the server side: a freshly installed remote endpoint
+  accepts **no** unauthenticated public relay traffic, ever.
+
+### Release and artifact signing
+
+- Official Quanta Bond releases/binaries should be **signed, and the
+  signature verified before install** (including what `install.sh`
+  and the Nix packaging do — Nix content-addressing and signature
+  verification interact and need an explicit answer).
+- Candidates: Ed25519 offline signing keys (simple, mature, not
+  quantum-resistant), Sigstore (provenance + transparency log,
+  keyless or key-based), and a migration path to ML-DSA/SLH-DSA
+  (possibly dual-signing during transition) as tooling matures.
+- Signing-key custody is part of the design: offline root key,
+  how/when subkeys are used, and compromise recovery. Private keys
+  never enter the repository or CI logs.
+- conventions decided here are intended to be reusable by other
+  Nefas-Dei projects.
+
+### Key management (applies to all of the above)
+
+Generation from the OS CSPRNG; storage with restrictive permissions
+(private keys `0600`, directory not world-readable) with OS-keyring
+and TPM-backed storage evaluated as options; per-device keys (never
+shared); rotation and expiry; revocation lists or equivalent;
+backup/recovery without weakening the model; and a written
+compromised-key response procedure. Usability is a requirement: if
+backing up or rotating a key is too painful, users will bypass it.
+
+### Replay and session security
+
+Handshake nonces/transcript binding, sequence protection for session
+traffic, timestamp/clock-skew policy, and the risks of session
+resumption (resumption tickets are a classic replay/downgrade trap —
+decide explicitly whether resumption exists at all).
+
+### Research issues to file (do the research, then decide)
+
+File these as issues when the track starts; none is an implementation
+task yet:
+
+- [ ] **R-SEC-01 Threat model:** workshop/STRIDE pass over the v0.5
+  client-server architecture; confirm assets, attackers, and the
+  honest-limits list above; decide what local-only mode promises.
+- [ ] **R-SEC-02 TLS 1.3 over MPTCP:** evaluate mutual-TLS tunnel over
+  an MPTCP stream socket (rustls and alternatives), certificate vs
+  raw-key pinning, and private-CA UX for self-hosted single-user setups.
+- [ ] **R-SEC-03 Noise/WireGuard-style handshake:** compare against
+  R-SEC-02; identify audited implementations; cost the independent
+  review a custom composition would need.
+- [ ] **R-SEC-04 Post-quantum key establishment:** ML-KEM (FIPS 203)
+  implementation selection for Rust (FIPS-validated modules, audit
+  status, test vectors) and hybrid classical+PQC combiners.
+- [ ] **R-SEC-05 Algorithm negotiation & downgrade policy:** allowlists,
+  hybrid-migration rules, and why silent classical-only fallback is
+  forbidden; what happens when peers differ.
+- [ ] **R-SEC-06 Signatures for releases:** Ed25519 vs ML-DSA
+  (FIPS 204) vs SLH-DSA (FIPS 205) vs dual-signing; signature/key
+  sizes, tooling, and the migration trigger.
+- [ ] **R-SEC-07 Sigstore adoption:** artifact signing + build
+  provenance for binaries, `install.sh`, and the Nix flake; how
+  verification is enforced at install time.
+- [ ] **R-SEC-08 Device pairing UX:** fingerprint comparison ceremony,
+  first-run provisioning, headless-server flow, refusal logging.
+- [ ] **R-SEC-09 Revocation & rotation protocol:** immediate-refusal
+  semantics, open-session treatment, key expiry, re-pairing after loss.
+- [ ] **R-SEC-10 Key storage options:** `0600` files vs OS keyring vs
+  TPM2; backup/recovery story that users will actually follow.
+- [ ] **R-SEC-11 Replay & session resumption analysis:** nonce/sequence
+  design space for the chosen candidate; resumption yes/no.
+- [ ] **R-SEC-12 Performance on real links:** handshake sizes and
+  round-trips (especially ML-DSA/SLH-DSA) over USB-tethered and
+  high-latency paths; fragmentation/MTU effects; benchmark plan.
+- [ ] **R-SEC-13 Metadata leakage:** what observers still learn
+  (endpoints, timing, sizes) and the exact user-facing wording.
+- [ ] **R-SEC-14 Independent review & adoption:** external crypto
+  review/audit required before v1.0; publishing the resulting
+  conventions for other Nefas-Dei projects to adopt.
+
+### Phasing before v1.0
+
+1. **Research:** close R-SEC-01…13 with written decisions per issue.
+2. **Prototype spikes only:** isolated experiments (never in the
+   production path) validated against published test vectors.
+3. **Review:** independent security review of the chosen design +
+   implementation plan (R-SEC-14) *before* it becomes the v0.5
+   remote endpoint's security layer.
+4. **Implement** under the v0.5 criteria, then re-audit.
+
+---
+
+# Quanta Bond — Version 1.0 (gate, scope TBD)
+
+Scope is decided after v0.4, v0.5 and the security research track.
+Entry criteria already fixed:
+
+- The Quanta Security Architecture decisions are implemented and
+  independently reviewed: encrypted, mutually authenticated remote
+  endpoint; unknown devices rejected; releases signed and verified.
+- Everything in v0.5's completion criteria, measured on hardware.
+- No feature is advertised beyond what measurements and the threat
+  model support (local balancing ≠ bonding ≠ encryption).
+
+Until those criteria are met there is no v1.0 — shipping an
+unauthenticated, unencrypted remote relay and calling it done is
+exactly the outcome this plan exists to prevent.

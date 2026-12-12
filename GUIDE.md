@@ -51,9 +51,10 @@ Tools like **Speedify** and **OpenMPTCProuter** combine several internet connect
 | Stage | Capability | Single flow faster? |
 |---|---|---|
 | **v0.2** | Auto MPTCP endpoint management | No — endpoint ready only |
-| **v0.3 (now)** | Multi-WAN load balancing: policy routing (per-WAN tables 1000+) + fwmark/conntrack nft marking with weighted consistent hashing, gateway/internet/DNS health checks with hysteresis, strategies (weighted/equal/priority/latency/health), `stats`, `reset-routing`, dry-run `routing plan`. Many flows share all links; main table (NetworkManager) untouched. Off by default. | No — separate flows only |
+| **v0.3 (now)** | Multi-WAN load balancing: policy routing (per-WAN tables 1000+) + fwmark/conntrack nft marking with weighted-random new-flow assignment pinned in conntrack, gateway/internet/DNS health checks with hysteresis, strategies (weighted/equal/priority/latency/health), `stats`, `reset-routing`, dry-run `routing plan`. Many flows share all links; main table (NetworkManager) untouched. Off by default. | No — separate flows only |
 | v0.4 | "Aggressive" mode: dynamic weights, per-app policies, dashboard, `benchmark` | No |
 | **v0.5 (final goal)** | Genuine aggregation: optional self-hosted remote MPTCP endpoint (`bond setup/connect/status`, `server install`) carrying one logical connection over all paths, like Speedify/OpenMPTCProuter | **Yes — measured, or it isn't claimed** |
+| Pre-v1.0 security track | Research only (not implemented): Quanta Security Architecture — standardised signatures (incl. post-quantum ML-DSA/SLH-DSA), encryption (ML-KEM, TLS 1.3), mutual device authentication with unknown-device rejection, signed releases. No proprietary crypto; MPTCP itself is not encryption. See PLAN.md | — |
 
 Until v0.5 ships, treat Quanta Bond as stage-appropriate: v0.2 = safe endpoint manager; don't expect combined speed yet.
 
@@ -103,7 +104,7 @@ failure_threshold = 3            # consecutive failures before a WAN is excluded
 recovery_threshold = 2           # consecutive successes before it rejoins
 ```
 
-With ≥2 healthy WANs and `routing_mode = "auto"`, new connections are marked (weighted random → mark range), pinned by conntrack, steered by `fwmark` rules into per-WAN tables, and masqueraded on egress so the source address matches the selected WAN (required after rerouting — see PLAN.md empirical note). Traffic to private/LAN destinations (incl. LAN DNS servers) is never marked and always uses the main table. With <2 healthy WANs nothing is applied — the main table handles everything. `failover` = first healthy interface in `iface_priorities` takes all new traffic. IPv4 only in v0.3; IPv6 stays on the main table. Try before enabling: `quanta-bond routing plan`.
+With ≥2 healthy WANs and `routing_mode = "auto"`, new connections are marked (weighted random → mark range), pinned by conntrack, steered by `fwmark` rules into per-WAN tables, and masqueraded on egress so the source address matches the selected WAN (required after rerouting — see PLAN.md empirical note). Traffic to private/LAN destinations (incl. LAN DNS servers) is never marked and always uses the main table. With <2 healthy WANs nothing stays applied: any previously installed marking is removed and the main table handles everything (v0.3.3 failover fix — previously the stale table/rules stayed loaded and kept marking new flows towards the dead WAN). `failover` = first healthy interface in `iface_priorities` takes all new traffic. IPv4 only in v0.3; IPv6 stays on the main table. Try before enabling: `quanta-bond routing plan`.
 
 Eligible = NetworkManager type `ethernet|wifi|gsm|wwan|infiniband`, state `connected*`, with ≥1 global-scope, non-link-local address (loopback/169.254/fe80:: filtered out).
 
