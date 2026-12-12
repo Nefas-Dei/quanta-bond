@@ -14,6 +14,61 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use config::Config;
 
+// --- SIGTERM/SIGINT handling for `watch` (v0.3.3) ---
+// The service manager's ExecStopPost (`quanta-bond reset-routing`) is the
+// backstop, but a `watch` run by hand (Ctrl+C, kill) must also stop
+// cleanly instead of leaving applied fwmark/nft marking behind with no
+// health checks driving it. The handler only sets a lock-free flag
+// (async-signal-safe in practice on Linux); the loop polls it and does
+// the real cleanup itself. Declaring `signal` directly avoids pulling
+// in a `libc` dependency for two constants.
+#[cfg(unix)]
+static WATCH_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn watch_stop_handler(_sig: i32) {
+    WATCH_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(unix)]
+fn install_watch_signal_handler() {
+    extern "C" {
+        fn signal(signum: i32, handler: extern "C" fn(i32)) -> usize;
+    }
+    unsafe {
+        signal(15, watch_stop_handler); // SIGTERM (systemd stop)
+        signal(2, watch_stop_handler); // SIGINT (Ctrl+C)
+    }
+}
+
+fn watch_stop_requested() -> bool {
+    #[cfg(unix)]
+    {
+        WATCH_STOP.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+/// Sleep for `interval` in short slices so a stop signal is honoured
+/// promptly instead of only after a full reconcile interval.
+fn sleep_poll(interval: Duration) {
+    let deadline = Instant::now() + interval;
+    loop {
+        if watch_stop_requested() {
+            return;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return;
+        }
+        let remaining = deadline - now;
+        thread::sleep(remaining.min(Duration::from_millis(200)));
+    }
+}
+
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn section(title: &str, program: &str, args: &[&str]) -> String {
@@ -136,6 +191,8 @@ fn watch_routing(config: &Config, trackers: &mut HashMap<String, health::HealthT
 }
 
 fn watch() {
+    #[cfg(unix)]
+    install_watch_signal_handler();
     println!("Quanta Bond v{VERSION}: watching NetworkManager and MPTCP (Ctrl+C to stop)");
     println!("No routes or NetworkManager settings will be changed unless routing is enabled in config.\n");
     let mut previous = String::new();
@@ -143,6 +200,9 @@ fn watch() {
     let mut routing_sig = String::new();
     let mut last_probe: Option<Instant> = None;
     loop {
+        if watch_stop_requested() {
+            break;
+        }
         let config = config::load();
         let interval = Duration::from_secs(config.reconcile_interval_secs.max(1));
         if config.management_enabled() {
@@ -173,8 +233,26 @@ fn watch() {
             print!("{current}");
             previous = current;
         }
-        thread::sleep(interval);
+        sleep_poll(interval);
     }
+    // Stopped (SIGTERM/SIGINT): don't leave marking running with no
+    // health checks behind it. Only chase routing this daemon owns —
+    // routing active in config, or a persisted applied plan. The
+    // service unit's ExecStopPost repeats this idempotently as a
+    // backstop if we are killed outright (SIGKILL cannot be caught).
+    let config = config::load();
+    if watch_stop_requested() && exec::is_root() && (config.routing_active() || state::load().routing.is_some()) {
+        println!("\n[routing] stop signal received; removing quanta-bond routing (main table untouched)");
+        match routing::reset() {
+            Ok(actions) => {
+                for a in &actions {
+                    println!("[routing] {a}");
+                }
+            }
+            Err(e) => eprintln!("[routing error] {e}"),
+        }
+    }
+    println!("Quanta Bond watch stopped.");
 }
 
 fn config_command(args: &[String]) {

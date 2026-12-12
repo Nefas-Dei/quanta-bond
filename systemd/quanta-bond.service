@@ -6,6 +6,12 @@ Wants=NetworkManager.service
 [Service]
 Type=simple
 ExecStart=/usr/bin/quanta-bond watch
+# v0.3.3: remove any applied multi-WAN routing when the daemon stops or
+# crashes, so stale fwmark/nft marking never outlives the health checks
+# driving it. reset-routing is idempotent, only touches quanta-bond
+# state (tables 1000-1015, our fwmark rules, our nft table), and the
+# "-" prefix keeps a cleanup failure from failing the stop itself.
+ExecStopPost=-/usr/bin/quanta-bond reset-routing
 Restart=on-failure
 RestartSec=3
 ProtectSystem=full

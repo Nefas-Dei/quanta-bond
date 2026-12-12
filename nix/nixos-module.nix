@@ -248,6 +248,11 @@ in
       serviceConfig = {
         Type = "simple";
         ExecStart = "${lib.getExe cfg.package} watch";
+        # v0.3.3: remove applied multi-WAN routing on stop/crash so stale
+        # fwmark/nft marking never outlives health checking (mirrors
+        # systemd/quanta-bond.service). reset-routing is idempotent and
+        # only touches quanta-bond-owned state; "-" ignores its failure.
+        ExecStopPost = "-${lib.getExe cfg.package} reset-routing";
         Restart = "on-failure";
         RestartSec = 3;
         # Endpoint changes need root/CAP_NET_ADMIN; the service runs as

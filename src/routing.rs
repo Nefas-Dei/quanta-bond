@@ -2,11 +2,16 @@
 //!
 //! Architecture (PLAN.md v0.3 decision record): one routing table per WAN
 //! (`1000+slot`), `ip rule fwmark … lookup <table>`, and a single owned
-//! nftables table that marks *new* connections by consistent hash
-//! (`jhash` + `map`, weighted ranges) and pins them via conntrack
-//! (`ct mark`). The main table — and therefore NetworkManager — is never
-//! touched, so rollback is: delete our rules, flush our tables, drop our
-//! nft table. IPv4 only in v0.3; unmarked IPv6 keeps using the main table.
+//! nftables table that marks *new* connections by weighted-random
+//! assignment (`numgen random mod 100` + `map`, weighted ranges) and pins
+//! them via conntrack (`ct mark`). The main table — and therefore
+//! NetworkManager — is never touched, so rollback is: delete our rules,
+//! flush our tables, drop our nft table. Reloads are a single atomic
+//! `nft -f -` transaction (see [`nft_atomic_payload`]). If the healthy
+//! set drops below two WANs, `apply` removes everything it installed
+//! (via `reset_inner`) so the main table — not a stale mark — governs
+//! the sole remaining path. IPv4 only in v0.3; unmarked IPv6 keeps
+//! using the main table.
 
 use std::collections::HashMap;
 
@@ -35,7 +40,7 @@ pub struct WanPlan {
 
 /// A connected LAN route belonging to some interface, to be installed in
 /// every per-WAN table so LAN destinations stay reachable whichever WAN a
-/// flow hashes to (notably LAN DNS servers: routing 192.168.1.254 out the
+/// flow is assigned to (notably LAN DNS servers: routing 192.168.1.254 out the
 /// USB gateway would silently break name resolution).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtraRoute {
@@ -67,14 +72,15 @@ impl RoutingPlan {
     }
 }
 
-/// Map a 0..100 hash to a WAN index by cumulative weight ranges.
-/// This is the user-space model of the `map` ranges in the nft ruleset.
+/// Map a 0..100 random draw (`numgen random mod 100` in the nft ruleset)
+/// to a WAN index by cumulative weight ranges. This is the user-space
+/// model of the `map` ranges in the nft ruleset.
 #[allow(dead_code)]
-pub fn pick_bucket(hash100: u32, weight_pcts: &[u32]) -> Option<usize> {
+pub fn pick_bucket(draw100: u32, weight_pcts: &[u32]) -> Option<usize> {
     let mut acc = 0u32;
     for (i, w) in weight_pcts.iter().enumerate() {
         acc += *w;
-        if hash100 < acc {
+        if draw100 < acc {
             return Some(i);
         }
     }
@@ -259,12 +265,28 @@ pub fn nft_ruleset(plan: &RoutingPlan) -> String {
     )
 }
 
+/// Atomic-reload payload fed to `nft -f -` on stdin.
+///
+/// The empty-table declaration first guarantees the table exists so the
+/// `delete` succeeds on a first-ever apply; the delete and the new table
+/// then follow in the same file, so `nft -f -` commits the whole swap as
+/// a single transaction. There is no delete-then-load window in which
+/// marking silently vanishes, and no fixed `/tmp` path to race over.
+///
+/// Note the leading `table ip quanta_bond {}` (empty) is distinct from
+/// the real ruleset table that follows it.
+pub fn nft_atomic_payload(plan: &RoutingPlan) -> String {
+    format!(
+        "table ip {NFT_TABLE} {{}}\ndelete table ip {NFT_TABLE}\n{}",
+        nft_ruleset(plan)
+    )
+}
+
 /// Human-readable form of every command apply() would run (dry-run output).
 pub fn plan_commands(plan: &RoutingPlan) -> Vec<String> {
     let mut out = Vec::new();
-    out.push(format!("nft delete table ip {NFT_TABLE}   # if present"));
-    out.push("# nft -f quanta-bond.nft  (contents below)".to_string());
-    for line in nft_ruleset(plan).lines() {
+    out.push("# nft -f -  (atomic single-transaction payload on stdin; contents below)".to_string());
+    for line in nft_atomic_payload(plan).lines() {
         out.push(format!("#   {line}"));
     }
     for w in &plan.wans {
@@ -311,34 +333,48 @@ fn run_ignore(program: &str, args: &[&str]) {
 
 /// Apply a plan: atomically replace our nft table, per-WAN tables and
 /// fwmark rules; validate; roll back everything on failure. Main table
-/// (NetworkManager) is never modified. No-op when not applicable.
+/// (NetworkManager) is never modified. When fewer than two WANs are
+/// healthy this is *not* a no-op if a previous plan was applied: the
+/// previously installed marking is torn down (see below), so no new
+/// flow can be marked towards a dead WAN.
 pub fn apply(plan: &RoutingPlan) -> Result<Vec<String>, String> {
     let mut actions = Vec::new();
     if !exec::is_root() {
         return Err("root privileges required to apply routing (run under sudo or the service)".to_string());
     }
     if !plan.applicable() {
+        // Failover (v0.3.3 fix): with <2 healthy WANs the main table must
+        // govern — but a previously applied plan's nft table, fwmark
+        // rules and per-WAN tables are still loaded. Leaving them in
+        // place would keep marking ~weight% of new flows (e.g. 75% at a
+        // 25/75 split) towards the dead WAN, where they time out.
+        // Tear our state down (idempotent; safe when nothing was ever
+        // applied) and clear the persisted routing record to match.
         actions.push(format!(
-            "only {} healthy WAN(s); routing unchanged (main table in control)",
+            "only {} healthy WAN(s); removing quanta-bond routing so the main table governs",
             plan.wans.len()
         ));
+        actions.extend(reset_inner());
+        let mut st = state::load();
+        if st.routing.is_some() {
+            st.routing = None;
+            state::save(&st).map_err(|e| format!("save state: {e}"))?;
+            actions.push("routing state cleared (main table in control)".to_string());
+        }
         return Ok(actions);
     }
 
-    // 1) nft table: delete-then-load. Between the two, traffic falls back
-    //    to the main table — absence of our table is always safe.
-    let path = std::env::temp_dir().join("quanta-bond.nft");
-    std::fs::write(&path, nft_ruleset(plan)).map_err(|e| format!("write nft file: {e}"))?;
-    run_ignore("nft", &["delete", "table", "ip", NFT_TABLE]);
-    let load = exec::run("nft", &["-f", path.to_string_lossy().as_ref()]);
-    let _ = std::fs::remove_file(&path);
+    // 1) nft table: atomic replace in a single `nft -f -` transaction,
+    //    fed on stdin — no fixed /tmp path, no delete-then-load window
+    //    where marking is absent or half-applied.
+    let load = exec::run_stdin("nft", &["-f", "-"], &nft_atomic_payload(plan));
     if !load.success {
         let hint = if load.stderr.contains("Could not run nft") {
             " (nft binary not found on PATH: install nftables, or use the NixOS module / flake package wrapper which provides it)"
         } else {
             ""
         };
-        return Err(format!("nft -f failed: {}{hint}", load.stderr.trim()));
+        return Err(format!("nft -f - failed: {}{hint}", load.stderr.trim()));
     }
     actions.push("loaded nft table ip quanta_bond".to_string());
 
@@ -616,7 +652,7 @@ mod tests {
 
     #[test]
     fn plan_includes_other_wan_lan_routes() {
-        // Regression: LAN DNS (192.168.1.254) hashed to the USB table was
+        // Regression: LAN DNS (192.168.1.254) assigned to the USB table was
         // routed out the wrong gateway and DNS broke while applied.
         let cfg = Config::default();
         let mut usb = iface("enp0s20f0u1");
@@ -656,6 +692,27 @@ mod tests {
         let cmds = plan_commands(&plan);
         assert!(cmds.iter().any(|c| c.contains("ip rule add fwmark")));
         assert!(cmds.iter().any(|c| c.contains("table 100")));
+    }
+
+    #[test]
+    fn atomic_payload_swaps_in_one_transaction() {
+        // v0.3.3 regression: reload must be a single `nft -f -` payload —
+        // pre-create, delete, recreate — never a separate delete command
+        // followed by loading a fixed /tmp file.
+        let cfg = Config { strategy: "equal".to_string(), ..Config::default() };
+        let ifaces = vec![iface("wlan0"), iface("eth0")];
+        let reps = vec![report("wlan0", true, 10.0), report("eth0", true, 10.0)];
+        let plan = build_plan(&ifaces, &reps, &cfg);
+        let payload = nft_atomic_payload(&plan);
+        let precreate = payload.find("table ip quanta_bond {}").expect("pre-create empty table");
+        let delete = payload.find("delete table ip quanta_bond").expect("delete in payload");
+        let recreated = payload[delete..].find("table ip quanta_bond {").expect("recreated table after delete") + delete;
+        assert!(precreate < delete && delete < recreated, "order: pre-create < delete < recreate");
+        assert_eq!(payload.matches("delete table ip quanta_bond").count(), 1);
+        let cmds = plan_commands(&plan).join("\n");
+        assert!(cmds.contains("nft -f -"), "plan must show stdin load: {cmds}");
+        assert!(!cmds.contains("quanta-bond.nft"), "no fixed temp file: {cmds}");
+        assert!(!cmds.contains("nft delete table"), "no separate delete-then-load: {cmds}");
     }
 
     #[test]

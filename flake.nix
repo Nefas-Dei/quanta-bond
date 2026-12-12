@@ -19,7 +19,7 @@
         pkgs:
         pkgs.rustPlatform.buildRustPackage {
           pname = "quanta-bond";
-          version = "0.3.2";
+          version = "0.3.3";
 
           src = self;
           cargoLock.lockFile = ./Cargo.lock;
@@ -153,6 +153,8 @@
                 evaluated.services.quanta-bond.enable
                 && evaluated.boot.kernel.sysctl."net.mptcp.enabled" == "1"
                 && lib.hasSuffix "quanta-bond watch" evaluated.systemd.services.quanta-bond.serviceConfig.ExecStart
+                # v0.3.3: stop must clean up applied routing (stale marking).
+                && lib.hasSuffix "reset-routing" evaluated.systemd.services.quanta-bond.serviceConfig.ExecStopPost
                 # Force evaluation of the generated /etc config (all options).
                 && evaluated.environment.etc."quanta-bond/config.toml".source != null;
             in
