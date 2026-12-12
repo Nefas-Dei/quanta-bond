@@ -201,7 +201,7 @@ This is the OpenWrt/mwan3-proven pattern, adapted to a NetworkManager laptop cli
 | Linux multipath (`nexthop … weight`) in main table | Rejected for now | Requires replacing NM's default route (fragile, NM re-adds/removes it); kernel re-hashes *all* flows when a nexthop disappears; no per-flow health control. Retained as a v0.4/v0.5 option for router/server modes where we own the main table |
 | Source-address rules only (`ip rule from <src>`) | Insufficient alone | Works as fallback for unmarked traffic, but cannot distribute one host's flows by policy |
 | nftables NAT/SNAT steering only | Rejected for now | NAT changes addresses after routing decisions; marking must happen before NAT. Needed later for router/NAT mode (v0.4+) |
-| `tc`/eBPF steering | Research track (v0.4+) | Powerful for per-app/cgroup classification, but higher complexity/fragility; revisit for v0.4 §3–4 |
+| `tc`/eBPF steering | Research track (v0.4+) | Powerful for per-app/cgroup classification, but higher complexity/fragility; revisit for v0.4 §4–5 |
 
 ### v0.3.2 empirical findings (hardware, kernel 6.18 — read before touching routing.rs)
 
@@ -243,14 +243,14 @@ reconnect — new flows are always correct).
 
 ### New stage candidates discovered from these findings
 
-- **IPv6 balancing:** `ip6` route tables + fwmark rules + `ip6` nft
-  chain mirroring the v4 design (same masquerade caveat, plus NDP/
-  privacy-address considerations).
+- **IPv6 balancing:** promoted to v0.4 §1 as that version's first
+  deliverable (see there for the full requirements and open research
+  questions).
 - **Sticky-by-destination mode:** optional assignment strategy for
   users who want same-destination affinity (CDN pinning) — needs a
   design that works at lookup time (e.g. hash on destination only,
   which *is* available then, accepting per-destination buckets).
-- **Per-application routing (v0.4 §3–4):** cgroup/socket marks applied
+- **Per-application routing (v0.4 §4–5):** cgroup/socket marks applied
   *before* our assignment rule (socket mark must win over random).
 - **Router/NAT mode:** PREROUTING marking + SNAT (mwan3-style) to share
   the balanced link with LAN devices; reuses the masquerade machinery.
@@ -483,17 +483,101 @@ no-marking window; the root-gated test passes on hardware.
 ---
 
 # Quanta Bond — Version 0.4
-## Advanced and Aggressive Networking
+## IPv6 Balancing, Then Advanced and Aggressive Networking
 
 Build on v0.3.
 
 ### Primary objective
 
-Introduce an advanced networking mode for users who want more control over routing and connection selection.
+**First deliverable: IPv6 balancing with parity to the v0.3 IPv4
+mechanism.** Then, an advanced networking mode for users who want more
+control over routing and connection selection, without compromising the
+reliability of the default mode.
 
-This version should expose more aggressive traffic-management capabilities without compromising the reliability of the default mode.
+Why IPv6 first (measured 2026-12-12): a browser speed test (fast.com)
+read ~75 Mbps — the Wi-Fi link speed — identically with and without the
+USB tether and with and without Quanta Bond running. Cause: browsers
+prefer IPv6 (Happy Eyeballs), only Wi-Fi had an IPv6 default route, and
+v0.3 balances IPv4 only, so the traffic never entered the balancer at
+all. For a user whose actual problem is slow internet, a balancer that
+is invisible to IPv6-first traffic is not a working solution, however
+correct its IPv4 path is. IPv6 parity therefore precedes every
+aggressive-mode feature below; those sections follow once IPv6 is
+measured working on hardware.
 
-### 1. Advanced mode
+### 1. IPv6 balancing (first deliverable)
+
+Extend the v0.3 design — per-WAN tables, fwmark rules, owned nft table,
+conntrack pinning, main table untouched — to IPv6, as a **per-family**
+decision. The data plane stays 100% kernel mechanisms (fib rules +
+nftables); userspace remains control-plane only (discovery, probes,
+rule installation).
+
+Requirements:
+
+- **Discovery:** per-interface IPv6 global addresses, prefix lengths,
+  and the RA default gateway (typically link-local `fe80::…` from
+  `ip -6 route`). Ignore link-local/ULA addresses as WAN sources, but
+  keep their connected routes. Handle multiple global addresses per
+  interface and privacy (temporary) address rotation: prefer the
+  stable/preferred global address as the per-WAN table source, and
+  re-plan when addresses change.
+- **Plan & signature:** the routing plan becomes per-family. Its
+  signature must include each WAN's addresses and gateway, so an
+  address/gateway change alone re-triggers apply — this also fixes
+  the latent v0.3 staleness where a DHCP renewal on the same interface
+  never re-applied.
+- **Per-family applicability & failover:** each family is balanced
+  only with ≥ 2 healthy WANs *for that family*, decided independently
+  (the common home case — IPv6 on Wi-Fi only — must leave v6 on the
+  main table undisturbed while v4 balances). Dropping below 2 healthy
+  WANs for a family tears down *that family's* marking only, mirroring
+  the v0.3.3 failover fix — no stale marks to a dead v6 path.
+- **Rules (proposal, to confirm in implementation):** IPv6 routing
+  tables in a separate range (`2000+slot`), `ip -6 rule` fwmark
+  entries evaluated before the main table, and a distinct v6 mark
+  range (`0x100+slot`) so logs and conntrack stay unambiguous across
+  families. `reset-routing` sweeps both families; the service stop
+  hook needs no change.
+- **nftables:** a second owned table, `table ip6 quanta_bond6`,
+  mirroring the v4 chains (restore `ct mark`, bypass, weighted-random
+  assignment, pin to conntrack). Bypass list for v6: loopback,
+  ULA `fc00::/7`, link-local `fe80::/10`, multicast `ff00::/8` — LAN
+  destinations (including LAN DNS over v6) stay unmarked, with every
+  WAN's connected v6 routes present in every per-WAN v6 table.
+- **Source-address problem (research first, measure like v0.3.2):**
+  the v4 design needed masquerade because a rerouted packet keeps the
+  source address from the initial main-table lookup. Do not assume
+  the v4 answer transplants. Evaluate with controlled experiments on
+  the target kernel: (a) nft `masquerade` (NAT66) in the ip6 nat
+  postrouting chain; (b) NPTv6 (RFC 6296) prefix translation per WAN;
+  (c) whether route-level `src` selection in per-WAN v6 tables is
+  honoured after fwmark reroute for IPv6 (source selection may
+  behave differently from IPv4). Record the decision and measurements
+  in this plan before building on it.
+- **Health checks per family:** gateway probe must handle link-local
+  gateways (`ping -I <dev> fe80::…%<dev>` scope), internet probe uses
+  configurable v6 targets (`probe_targets6`, e.g. a public resolver's
+  v6 address) bound to the interface under test, same hysteresis
+  machinery keyed by (interface, family).
+- **Config & surface:** gate v6 balancing on routing being active and
+  `ipv6_enabled` (add an explicit `ipv6_balancing` option if that
+  coupling proves wrong); `routing plan` dry-run and `routing show`
+  report both families; `stats` distinguishes per-family applied
+  state.
+- **Tests:** two WANs with public IPv6 → parallel `curl -6` downloads,
+  `/sys` counters split ≈ configured weights; browser/fast.com style
+  multi-flow sanity check (the original motivating case); mixed case
+  (one WAN v6-only, one v4-only) → each family governed correctly
+  with no regression; privacy-address rotation and RA-gateway loss →
+  re-plan with no stale source; per-family cable-pull failover;
+  root-gated integration test extended to assert the **IPv6** main
+  table is also byte-identical after apply → reset.
+- **Honest scope:** still flow-level balancing. IPv6 makes the
+  balancer *visible* to real browser traffic; it does not aggregate
+  a single flow (v0.5).
+
+### 2. Advanced mode
 
 Introduce:
 
@@ -509,7 +593,7 @@ This mode may:
 
 It must remain configurable and reversible.
 
-### 2. Dynamic weighting
+### 3. Dynamic weighting
 
 Implement adaptive traffic weights using:
 - Measured throughput.
@@ -523,7 +607,7 @@ Avoid reacting to every small measurement fluctuation.
 
 Use smoothing, minimum observation periods, and hysteresis to prevent constant route switching.
 
-### 3. Traffic classification
+### 4. Traffic classification
 
 Introduce optional traffic policies.
 
@@ -538,7 +622,7 @@ Investigate cgroup-based classification, socket marks, nftables, and policy rout
 
 Do not pretend that all applications can be identified reliably by process name alone.
 
-### 4. Per-application routing
+### 5. Per-application routing
 
 Where technically feasible, allow users to configure:
 
@@ -552,7 +636,7 @@ Use reliable Linux mechanisms.
 
 Document limitations, especially for applications that spawn subprocesses or use shared network services.
 
-### 5. Advanced health monitoring
+### 6. Advanced health monitoring
 
 Introduce:
 - Adaptive health-check intervals.
@@ -563,7 +647,7 @@ Introduce:
 
 Ensure the system does not mistake temporary congestion for a complete network failure.
 
-### 6. Advanced CLI
+### 7. Advanced CLI
 
 Add:
 
@@ -577,7 +661,7 @@ Add:
 
 The benchmark command should test connections independently and optionally compare them.
 
-### 7. Dashboard and observability
+### 8. Dashboard and observability
 
 Provide a useful terminal interface.
 
@@ -593,7 +677,7 @@ Show:
 
 Avoid unnecessary resource consumption.
 
-### 8. Reliability
+### 9. Reliability
 
 Aggressive mode must:
 - Have a configurable safety fallback.
@@ -605,7 +689,7 @@ Aggressive mode must:
 
 The system must not lock the user out of networking through a failed configuration.
 
-### 9. Performance testing
+### 10. Performance testing
 
 Benchmark:
 - Single-interface throughput.
@@ -619,7 +703,12 @@ Compare against ordinary NetworkManager routing.
 
 ### Completion criteria
 
-Version 0.4 is complete when advanced mode provides adaptive, configurable traffic management with clear monitoring and reliable rollback.
+Version 0.4 is complete when **IPv6 balancing works on hardware with
+parity to IPv4** (§1's tests pass, including the browser/fast.com
+motivating case and per-family failover) **and** advanced mode provides
+adaptive, configurable traffic management with clear monitoring and
+reliable rollback. The IPv6 criteria are gating: aggressive features
+do not substitute for them.
 
 Do not advertise single-flow aggregation as a feature of this version.
 

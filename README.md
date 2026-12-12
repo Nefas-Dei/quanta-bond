@@ -112,6 +112,12 @@ v0.3.3 hardening:
   removes Quanta Bond-owned state (tables 1000–1015, its fwmark
   rules, `table ip quanta_bond`).
 
+Note: v0.3 balances **IPv4 only**; IPv6 traffic uses the main table.
+That is more visible than it sounds — browsers prefer IPv6, so a
+browser speed test (e.g. fast.com) will not engage the balancer.
+IPv6 balancing with per-family failover is v0.4's first deliverable
+(see PLAN.md v0.4 §1).
+
 `status` is the default command.
 
 ## Configuration
