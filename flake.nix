@@ -118,6 +118,8 @@
             iproute2
             procps
             networkmanager
+            nftables
+            iputils
           ];
           shellHook = ''
             echo "quanta-bond dev shell - try: cargo test && cargo run -- status"
