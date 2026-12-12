@@ -1,3 +1,6 @@
+# Copyright 2026 Nefas Dei
+# SPDX-License-Identifier: Apache-2.0
+#
 # NixOS module for Quanta Bond.
 #
 # Usage (in your own flake):

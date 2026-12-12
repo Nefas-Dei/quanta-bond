@@ -1,3 +1,7 @@
+// Copyright 2026 Nefas Dei
+//
+// SPDX-License-Identifier: Apache-2.0
+
 //! Connection health probing (v0.3 §1–2): gateway reachability, internet
 //! reachability per interface, and DNS health reported separately.
 //!

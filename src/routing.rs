@@ -1,3 +1,7 @@
+// Copyright 2026 Nefas Dei
+//
+// SPDX-License-Identifier: Apache-2.0
+
 //! v0.3 multi-WAN load balancing: policy-based routing with fwmarks.
 //!
 //! Architecture (PLAN.md v0.3 decision record): one routing table per WAN

@@ -120,9 +120,14 @@ Eligible = NetworkManager type `ethernet|wifi|gsm|wwan|infiniband`, state `conne
 ## REQUIREMENTS (all methods)
 
 - Linux kernel with MPTCP: `CONFIG_MPTCP=y/m` and `net.mptcp.enabled=1` (check: `quanta-bond doctor` / `sysctl net.mptcp.enabled`)
-- NetworkManager + `nmcli`, `iproute2` (`ip`), `procps` (`sysctl`, `id`)
-- Root for endpoint changes (service runs as root; manual `reconcile` needs `sudo`)
+- NetworkManager + `nmcli`, `iproute2` (`ip`), `procps` (`sysctl`), coreutils (`id`, `timeout`)
+- `nftables` (`nft`) + `iputils` (`ping`) — only when multi-WAN routing is enabled
+- Root for endpoint/routing changes (service runs as root; manual `reconcile`/`routing apply` needs `sudo`)
 - Rust/Cargo **only** for from-source builds
+
+All dependencies are free software (no proprietary dependencies); the
+complete table with a license per dependency, plus offline-build
+instructions, is in `DEPENDENCIES.md`.
 
 ---
 
@@ -190,7 +195,7 @@ nix flake check    # builds the package + evaluates the module (in this repo)
 ### 2. Arch Linux
 
 ```bash
-sudo pacman -S rust networkmanager iproute2 procps-ng   # rust only to build
+sudo pacman -S rust networkmanager iproute2 procps-ng nftables iputils   # rust only to build
 ./install.sh        # cargo build --release → /usr/bin/quanta-bond + systemd service, enabled+started
 quanta-bond doctor
 sudo sysctl -w net.mptcp.enabled=1   # persist: see "Enable MPTCP" below
@@ -201,7 +206,7 @@ No AUR package exists yet; `install.sh` is the supported path (it is what was te
 ### 3. Debian / Ubuntu
 
 ```bash
-sudo apt update && sudo apt install -y cargo rustc network-manager iproute2 procps libdbus-1-dev pkg-config
+sudo apt update && sudo apt install -y cargo rustc network-manager iproute2 procps nftables iputils
 ./install.sh
 quanta-bond doctor
 ```
@@ -211,19 +216,19 @@ quanta-bond doctor
 ### 4. Fedora / RHEL-family
 
 ```bash
-sudo dnf install -y cargo rustc NetworkManager iproute2 procps-ng
+sudo dnf install -y cargo rustc NetworkManager iproute2 procps-ng nftables iputils
 ./install.sh
 quanta-bond doctor
 ```
 
 ### 5. Any other Linux (from source)
 
-Prerequisites: a Rust toolchain (`rustup` or your package manager), NetworkManager, `iproute2`, `procps`, systemd.
-Then `./install.sh` as above. Without systemd: `cargo build --release && sudo install -Dm755 target/release/quanta-bond /usr/local/bin/` and run `sudo quanta-bond watch` yourself (or write your own unit from `systemd/quanta-bond.service`).
+Prerequisites: a Rust toolchain (`rustup` or your package manager), NetworkManager, `iproute2`, `procps`, coreutils, and (for routing) `nftables` + `iputils`. systemd is **optional** — only needed for the service unit.
+Then `./install.sh` as above (systemd hosts). Without systemd: `cargo build --release && sudo install -Dm755 target/release/quanta-bond /usr/local/bin/` and run `sudo quanta-bond watch` yourself (or write your own unit from `systemd/quanta-bond.service`).
 
 ### 6. macOS / Windows — not supported (by design)
 
-Quanta Bond depends on Linux-only kernel MPTCP (`ip mptcp`), NetworkManager/`nmcli` and sysctls that don't exist on macOS/Windows. For a quick look you can build/run the read-only commands (`status`/`doctor`) inside **WSL2** or a Linux VM, but endpoint management will no-op/fail there unless the guest kernel+netns has MPTCP and NM. If you need bonding on macOS/Windows today, use a commercial client (e.g. Speedify) — the v0.5 remote-endpoint design is server-agnostic, but no macOS/Windows client is planned.
+Quanta Bond depends on Linux-only kernel MPTCP (`ip mptcp`), NetworkManager/`nmcli` and sysctls that don't exist on macOS/Windows. For a quick look you can build/run the read-only commands (`status`/`doctor`) inside **WSL2** or a Linux VM, but endpoint management will no-op/fail there unless the guest kernel+netns has MPTCP and NM. No macOS/Windows client is planned; the v0.5 remote-endpoint design is server-agnostic.
 
 ### Enable MPTCP (persist across reboot)
 
@@ -273,6 +278,14 @@ journalctl -u quanta-bond -f   # service mode logs
 - Never flushes all endpoints, never edits routes/DNS/NM priorities; rollback = set `auto_manage=false`/`conservative_mode=true`, `sudo quanta-bond reconcile`, `./uninstall.sh`.
 - v0.5 must add authentication+encryption for the tunnel (MPTCP itself encrypts nothing) — see PLAN.md §v0.5.4 before exposing any relay publicly.
 
+## LICENSE
+
+This guide, `README.md`, `DEPENDENCIES.md`, and all other documentation
+in this repository are released under the **Apache License, Version
+2.0**, the same license as the code (see `LICENSE`). All build and
+runtime dependencies are free software — see `DEPENDENCIES.md` for the
+complete list with licenses.
+
 ## SEE ALSO
 
-`nmcli(1)`, `ip(8)` (`ip mptcp`), `sysctl(8)`, `systemd(1)` — and in this repo: `README.md` (quickstart), `PLAN.md` (v0.2→v0.5 design), `MIGRATION.md` (v0.1→v0.2).
+`nmcli(1)`, `ip(8)` (`ip mptcp`), `sysctl(8)`, `systemd(1)` — and in this repo: `README.md` (quickstart), `DEPENDENCIES.md` (dependencies & installation), `PLAN.md` (v0.2→v0.5 design), `MIGRATION.md` (v0.1→v0.2).

@@ -43,31 +43,58 @@ NetworkManager remains responsible for connection activation, routing, DNS, and 
 
 ## Requirements
 
-- Linux with NetworkManager and `nmcli`
-- `iproute2` (`ip` command)
-- `procps-ng` (`sysctl` command)
-- `nftables` (`nft` command) and `ping` from `iputils`, if multi-WAN routing is enabled
-- Rust/Cargo to build
-- MPTCP enabled in the kernel (`net.mptcp.enabled=1`)
+Quanta Bond has **no proprietary dependencies** — everything it builds
+and runs with is free software. In short:
+
+- Linux with a free kernel stack: NetworkManager (`nmcli`), `iproute2` (`ip`), `procps-ng` (`sysctl`)
+- `nftables` (`nft`) and `iputils` (`ping`) — only if multi-WAN routing is enabled
+- Rust/Cargo — only to build from source (the Nix paths below need Nix instead)
+- MPTCP enabled in the kernel (`net.mptcp.enabled=1`) for endpoint management
 - Root privileges for endpoint and routing changes (the service runs as root)
+
+The full dependency table — build-time, runtime, and optional
+integrations, with a license for each, plus how to build with no
+network access to a package registry — is in
+**[DEPENDENCIES.md](DEPENDENCIES.md)**.
 
 ## Build and install
 
-From this directory:
+**Option A — NixOS service (recommended on NixOS):**
 
-```bash
-./install.sh
+```nix
+# your flake.nix: add the input, then enable the module in your configuration
+inputs.quanta-bond.url = "path:/path/to/quanta-bond";  # or a git URL
+services.quanta-bond.enable = true;
+# optional: services.quanta-bond.routingEnabled = true;  # multi-WAN balancing
 ```
 
-**Nix/NixOS (flakes):**
+```bash
+sudo nixos-rebuild switch --flake /etc/nixos#<hostname>
+quanta-bond doctor
+```
+
+**Option B — Nix on any distribution:**
 
 ```bash
 nix run . -- status            # try without installing
-nix profile install .          # install the binary
-nix develop                    # dev shell (cargo + nmcli/ip/sysctl)
+nix profile install .          # install the binary into your profile
+nix build .                    # build into ./result (./result/bin/quanta-bond)
+nix develop                    # dev shell (cargo + runtime tools)
 ```
 
-As a NixOS service, enable the flake's module (`services.quanta-bond.enable = true;`).
+**Option C — Generic Linux from source:**
+
+```bash
+# Debian/Ubuntu example — Arch/Fedora equivalents in GUIDE.md
+sudo apt install cargo rustc network-manager iproute2 procps nftables iputils
+./install.sh                   # cargo build --release → /usr/bin/quanta-bond + systemd service
+quanta-bond doctor
+```
+
+Without systemd, build and install the binary yourself and run
+`quanta-bond watch` directly (see DEPENDENCIES.md). Note: `install.sh`
+does not work on NixOS (`/etc` is read-only there) — use Option A/B.
+
 Full per-OS instructions (NixOS, Arch, Debian/Ubuntu, Fedora, generic Linux,
 macOS/Windows caveats), the man-style reference, and the v0.3–v0.5 bonding
 road map are in **[GUIDE.md](GUIDE.md)**; the short man page is `man/quanta-bond.1`.
@@ -152,6 +179,14 @@ conservative_mode = false
   service, and running `reset-routing` all remove applied Quanta Bond
   routing idempotently — nothing is left marking traffic at a dead WAN.
 - Root privileges are used only for endpoint and routing changes.
+
+## License
+
+Quanta Bond — code and documentation — is released under the
+**Apache License, Version 2.0**. See [LICENSE](LICENSE) for the full
+text and [DEPENDENCIES.md](DEPENDENCIES.md) for the licenses of every
+build/runtime dependency (all free software; no proprietary
+dependencies).
 
 ## Uninstall
 

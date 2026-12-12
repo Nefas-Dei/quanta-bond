@@ -1,3 +1,7 @@
+// Copyright 2026 Nefas Dei
+//
+// SPDX-License-Identifier: Apache-2.0
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::env;

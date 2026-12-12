@@ -1,3 +1,7 @@
+// Copyright 2026 Nefas Dei
+//
+// SPDX-License-Identifier: Apache-2.0
+
 mod config;
 mod exec;
 mod health;

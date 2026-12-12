@@ -1,3 +1,7 @@
+// Copyright 2026 Nefas Dei
+//
+// SPDX-License-Identifier: Apache-2.0
+
 use serde_json::Value;
 
 use crate::exec;

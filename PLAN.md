@@ -1187,3 +1187,9 @@ Entry criteria already fixed:
 Until those criteria are met there is no v1.0 — shipping an
 unauthenticated, unencrypted remote relay and calling it done is
 exactly the outcome this plan exists to prevent.
+
+---
+
+*This document is released under the Apache License, Version 2.0
+(see `LICENSE`), the same license as the code and the rest of the
+documentation in this repository.*
