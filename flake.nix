@@ -56,7 +56,7 @@
 
           meta = {
             description = "Automatic MPTCP endpoint manager for Linux";
-            license = lib.licenses.mit;
+            license = lib.licenses.apache2;
             mainProgram = "quanta-bond";
             platforms = lib.platforms.linux;
           };

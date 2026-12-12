@@ -3,7 +3,7 @@ name = "quanta-bond"
 version = "0.3.3"
 edition = "2021"
 description = "Automatic MPTCP endpoint manager for Linux"
-license = "MIT"
+license = "Apache-2.0"
 
 [[bin]]
 name = "quanta-bond"
