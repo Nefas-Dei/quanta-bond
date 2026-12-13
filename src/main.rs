@@ -274,6 +274,16 @@ fn config_command(args: &[String]) {
                 }
             }
         }
+        "validate" => {
+            let path = config::config_path();
+            match config::validate(&path) {
+                Ok(_) => println!("Config valid: {}", path.display()),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         "show" | _ => {
             let config = config::load();
             println!("Path: {}", config::config_path().display());

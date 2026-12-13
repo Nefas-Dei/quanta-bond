@@ -120,6 +120,14 @@ pub fn load() -> Config {
     }
 }
 
+/// Parse a config file strictly: unlike `load()` (which silently
+/// falls back to defaults so the daemon keeps working with a missing
+/// or unreadable file), errors are reported. Backs `config validate`.
+pub fn validate(path: &std::path::Path) -> Result<Config, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    toml::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))
+}
+
 pub fn save(path: &PathBuf, config: &Config) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
