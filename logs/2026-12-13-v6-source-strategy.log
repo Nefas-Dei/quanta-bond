@@ -57,3 +57,22 @@ Decision: implement IPv6 balancing with per-mark ip6 masquerade,
 mirroring the v4 atomic `nft -f -` reload. Recorded in PLAN.md v0.4 §1.
 Remaining validation: two WANs with public IPv6 on real hardware
 (issue #13) — not testable on the dev host (only Wi-Fi has v6 there).
+
+Binary-level end-to-end (same day, after implementation):
+nested namespaces as above (routers r1/r2 with per-family ingress
+filters, server logging UDP peers), fake `nmcli` shim presenting
+eth0/eth1, run with the real binary (`routing apply`, strategy
+equal). Results:
+  - both families installed (v4 tables 1000/1001, v6 2000/2001,
+    state persisted for both); ping4 + ping6 through balancer OK
+  - 24 fresh UDP flows per family observed at the server:
+    IPv4 sources 14x WAN1 / 10x WAN2, IPv6 sources 14x WAN1 /
+    10x WAN2 — masqueraded source always matches the egress WAN
+    (synthetic v4 nets use TEST-NET ranges so they are outside the
+    RFC1918 bypass list; an earlier run with 10/8 server addresses
+    correctly showed them bypassing marking as LAN destinations)
+  - removing eth1's IPv6 address only: IPv6 marking torn down
+    (rules + nft table gone), IPv4 balancing untouched
+  - removing eth1 entirely: both families torn down, routing state
+    cleared, main tables govern
+Not covered: two public-IPv6 WANs on real hardware (issue #13).
