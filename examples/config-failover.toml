@@ -1,0 +1,21 @@
+# Quanta Bond — priority failover example config.
+# First healthy interface in iface_priorities takes all new traffic;
+# others are standby. Replace interface names with your own
+# (`quanta-bond interfaces`).
+# SPDX-License-Identifier: Apache-2.0
+
+auto_manage = false
+conservative_mode = true
+reconcile_interval_secs = 5
+
+routing_enabled = true
+routing_mode = "failover"
+# strategy is implied ("priority") in failover mode.
+iface_priorities = ["enp0s20f0u1", "wlp3s0"]
+
+probe_targets = ["1.1.1.1"]
+probe_interval_secs = 10
+probe_timeout_secs = 2
+failure_threshold = 3
+recovery_threshold = 2
+

@@ -1,0 +1,20 @@
+# Quanta Bond — conservative (monitoring only) example config.
+# Copy to /etc/quanta-bond/config.toml (or point $QUANTA_BOND_CONFIG at it).
+# This is the safe default: MPTCP endpoint management off, routing untouched.
+#
+# SPDX-License-Identifier: Apache-2.0
+
+auto_manage = false
+conservative_mode = true
+
+interface_include = []
+interface_exclude = ["lo"]
+ipv4_enabled = true
+ipv6_enabled = true
+endpoint_flags = ["subflow"]
+reconcile_interval_secs = 5
+log_level = "info"
+
+routing_enabled = false
+routing_mode = "conservative"
+strategy = "weighted"

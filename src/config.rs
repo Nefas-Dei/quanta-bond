@@ -146,6 +146,23 @@ mod tests {
     }
 
     #[test]
+    fn example_configs_parse() {
+        // Examples shipped in examples/ must stay valid.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+        let parse = |name: &str| -> Config {
+            let text = fs::read_to_string(root.join(name)).expect("read example");
+            toml::from_str(&text).expect("example parses")
+        };
+        assert!(!parse("config-conservative.toml").routing_active());
+        let weighted = parse("config-weighted-balancing.toml");
+        assert!(weighted.routing_active());
+        assert_eq!(weighted.effective_strategy(), "weighted");
+        let failover = parse("config-failover.toml");
+        assert!(failover.routing_active());
+        assert_eq!(failover.effective_strategy(), "priority");
+    }
+
+    #[test]
     fn management_enabled_default_false() {
         let c = Config::default();
         assert!(!c.management_enabled());

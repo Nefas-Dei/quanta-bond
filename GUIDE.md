@@ -78,7 +78,7 @@ Until v0.5 ships, treat Quanta Bond as stage-appropriate: v0.2 = safe endpoint m
 
 ## CONFIGURATION
 
-Path: `/etc/quanta-bond/config.toml` (override: `$QUANTA_BOND_CONFIG`). State: `/var/lib/quanta-bond/state.json` (override: `$QUANTA_BOND_STATE`).
+Path: `/etc/quanta-bond/config.toml` (override: `$QUANTA_BOND_CONFIG`). State: `/var/lib/quanta-bond/state.json` (override: `$QUANTA_BOND_STATE`). Ready-made starting points: `examples/config-conservative.toml`, `examples/config-weighted-balancing.toml`, `examples/config-failover.toml`.
 
 ```toml
 auto_manage = false              # enable automatic endpoint management
