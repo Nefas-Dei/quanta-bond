@@ -51,7 +51,7 @@ Tools like **Speedify** and **OpenMPTCProuter** combine several internet connect
 | Stage | Capability | Single flow faster? |
 |---|---|---|
 | **v0.2** | Auto MPTCP endpoint management | No — endpoint ready only |
-| **v0.3 (now)** | Multi-WAN load balancing: policy routing (per-WAN tables 1000+) + fwmark/conntrack nft marking with weighted-random new-flow assignment pinned in conntrack, gateway/internet/DNS health checks with hysteresis, strategies (weighted/equal/priority/latency/health), `stats`, `reset-routing`, dry-run `routing plan`. Many flows share all links; main table (NetworkManager) untouched. Off by default. | No — separate flows only |
+| **v0.3 (now)** | Multi-WAN load balancing: policy routing (per-WAN tables 1000+) + fwmark/conntrack nft marking with weighted-random new-flow assignment pinned in conntrack, gateway/internet/DNS health checks with hysteresis, strategies (weighted/equal/priority/latency/health), `stats`, `reset-routing`, dry-run `routing plan` (IPv4 only in v0.3; IPv6 stays on the main table). Many flows share all links; main table (NetworkManager) untouched. Off by default. | No - separate flows only |
 | v0.4 | IPv6 balancing first (parity with v0.3 IPv4 — browsers/fast.com are IPv6-first, and v0.3 balancing is IPv4-only), then "aggressive" mode: dynamic weights, per-app policies, dashboard, `benchmark` | No |
 | **v0.5 (final goal)** | Genuine aggregation: optional self-hosted remote MPTCP endpoint (`bond setup/connect/status`, `server install`) carrying one logical connection over all paths, like Speedify/OpenMPTCProuter | **Yes — measured, or it isn't claimed** |
 | Pre-v1.0 security track | Research only (not implemented): Quanta Security Architecture — standardised signatures (incl. post-quantum ML-DSA/SLH-DSA), encryption (ML-KEM, TLS 1.3), mutual device authentication with unknown-device rejection, signed releases. No proprietary crypto; MPTCP itself is not encryption. See PLAN.md | — |
@@ -71,7 +71,7 @@ Until v0.5 ships, treat Quanta Bond as stage-appropriate: v0.2 = safe endpoint m
 | `quanta-bond reconcile` | One reconciliation pass; prints `management_enabled`, counts, actions, errors |
 | `quanta-bond doctor` | MPTCP on/off, root?, config validity/paths, management on/off, endpoint listing works?, interface count, warnings |
 | `quanta-bond stats` | Per-interface health, latency, loss, DNS, rx/tx counters + share of totals, routing state (v0.3) |
-| `quanta-bond routing show\|plan\|apply` | Show applied WANs; `plan` = dry-run of the exact `ip`/`nft` commands (no root, changes nothing); `apply` = apply now (needs config gate + root) |
+| `quanta-bond routing show\|plan\|apply` | Show applied WANs; `plan` = dry-run of the exact `ip`/`nft` commands (no root, changes nothing); `apply` = apply now (needs config gate + root). v0.3 balancing is IPv4 only, so IPv6-preferring browser tests (e.g. fast.com) may not engage it (see TROUBLESHOOTING below) |
 | `quanta-bond reset-routing` | Remove only Quanta Bond's fwmark rules, tables 1000–1015 and nft table; main table untouched (v0.3) |
 | `quanta-bond config show\|path\|init` | Print / locate / create `/etc/quanta-bond/config.toml` |
 | `quanta-bond help` / `version` (`-h`/`-V`) | Help / version |
@@ -270,7 +270,7 @@ journalctl -u quanta-bond -f   # service mode logs
 | `add … failed: …` on reconcile | Not root (`sudo`), or `ip` too old for `mptcp endpoint` (needs iproute2 ≥5.13-ish), or address vanished mid-reconcile |
 | Endpoints I created by hand got deleted | They didn't — only `state.json`-owned endpoints are ever removed; check state file |
 | Service loops/restarts | `journalctl -u quanta-bond`; usually missing `nmcli`/`ip` on PATH (NixOS module sets PATH) |
-| "It doesn't make my download faster" | Expected at v0.2 (see DESCRIPTION/road map). Aggregation requires the v0.5 remote endpoint |
+| "It doesn't make my download faster" | Expected for browser and single-download tests at v0.3. v0.3 balances **IPv4 only**; browsers (fast.com etc.) prefer IPv6, and if only one WAN has IPv6 (common: Wi-Fi yes, USB tether no) all browser traffic stays on that WAN and never enters the balancer. Even on IPv4, balancing spreads *separate flows*: a single download is one flow pinned to one WAN, and single-flow aggregation is the v0.5 remote-endpoint work. To verify balancing actually works, force IPv4 with ~12 parallel downloads (e.g. `curl -4` twelve times in parallel) and compare `/sys/class/net/<dev>/statistics/rx_bytes` for each interface before and after; the deltas should be roughly in proportion to the configured weights |
 
 ## SECURITY NOTES
 
