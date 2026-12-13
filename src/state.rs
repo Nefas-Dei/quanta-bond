@@ -28,6 +28,9 @@ pub struct OwnedWan {
 pub struct RoutingState {
     #[serde(default)]
     pub wans: Vec<OwnedWan>,
+    /// v0.4 IPv6 routing ownership; absent in v0.3-era state files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wans6: Vec<OwnedWan>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -78,6 +81,7 @@ mod tests {
             owned: vec![],
             routing: Some(RoutingState {
                 wans: vec![OwnedWan { iface: "wlan0".to_string(), table: 1001, mark: 2, priority: 10010 }],
+                wans6: vec![OwnedWan { iface: "wlan0".to_string(), table: 2001, mark: 0x101, priority: 20010 }],
             }),
         };
         let text = serde_json::to_string(&st).unwrap();
@@ -112,6 +116,9 @@ mod tests {
                 wans: vec![
                     OwnedWan { iface: "eth0".to_string(), table: 1000, mark: 1, priority: 10010 },
                     OwnedWan { iface: "wlan0".to_string(), table: 1001, mark: 2, priority: 10020 },
+                ],
+                wans6: vec![
+                    OwnedWan { iface: "wlan0".to_string(), table: 2001, mark: 0x101, priority: 20010 },
                 ],
             }),
         };

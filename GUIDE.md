@@ -51,8 +51,8 @@ Tools like **Speedify** and **OpenMPTCProuter** combine several internet connect
 | Stage | Capability | Single flow faster? |
 |---|---|---|
 | **v0.2** | Auto MPTCP endpoint management | No — endpoint ready only |
-| **v0.3 (now)** | Multi-WAN load balancing: policy routing (per-WAN tables 1000+) + fwmark/conntrack nft marking with weighted-random new-flow assignment pinned in conntrack, gateway/internet/DNS health checks with hysteresis, strategies (weighted/equal/priority/latency/health), `stats`, `reset-routing`, dry-run `routing plan` (IPv4 only in v0.3; IPv6 stays on the main table). Many flows share all links; main table (NetworkManager) untouched. Off by default. | No - separate flows only |
-| v0.4 | IPv6 balancing first (parity with v0.3 IPv4 — browsers/fast.com are IPv6-first, and v0.3 balancing is IPv4-only), then "aggressive" mode: dynamic weights, per-app policies, dashboard, `benchmark` | No |
+| **v0.3 (now)** | Multi-WAN load balancing: policy routing (per-WAN tables 1000+) + fwmark/conntrack nft marking with weighted-random new-flow assignment pinned in conntrack, gateway/internet/DNS health checks with hysteresis, strategies (weighted/equal/priority/latency/health), `stats`, `reset-routing`, dry-run `routing plan`. IPv4 only in v0.3; v0.4 adds per-family IPv6 balancing (see next row). Many flows share all links; main table (NetworkManager) untouched. Off by default. | No - separate flows only |
+| v0.4 | IPv6 balancing (per-family parity with IPv4 — browsers/fast.com are IPv6-first), then "aggressive" mode: dynamic weights, per-app policies, dashboard, `benchmark` | No |
 | **v0.5 (final goal)** | Genuine aggregation: optional self-hosted remote MPTCP endpoint (`bond setup/connect/status`, `server install`) carrying one logical connection over all paths, like Speedify/OpenMPTCProuter | **Yes — measured, or it isn't claimed** |
 | Pre-v1.0 security track | Research only (not implemented): Quanta Security Architecture — standardised signatures (incl. post-quantum ML-DSA/SLH-DSA), encryption (ML-KEM, TLS 1.3), mutual device authentication with unknown-device rejection, signed releases. No proprietary crypto; MPTCP itself is not encryption. See PLAN.md | — |
 
@@ -71,7 +71,7 @@ Until v0.5 ships, treat Quanta Bond as stage-appropriate: v0.2 = safe endpoint m
 | `quanta-bond reconcile` | One reconciliation pass; prints `management_enabled`, counts, actions, errors |
 | `quanta-bond doctor` | MPTCP on/off, root?, config validity/paths, management on/off, endpoint listing works?, interface count, warnings |
 | `quanta-bond stats` | Per-interface health, latency, loss, DNS, rx/tx counters + share of totals, routing state (v0.3) |
-| `quanta-bond routing show\|plan\|apply` | Show applied WANs; `plan` = dry-run of the exact `ip`/`nft` commands (no root, changes nothing); `apply` = apply now (needs config gate + root). v0.3 balancing is IPv4 only, so IPv6-preferring browser tests (e.g. fast.com) may not engage it (see TROUBLESHOOTING below) |
+| `quanta-bond routing show\|plan\|apply` | Show applied WANs; `plan` = dry-run of the exact `ip`/`nft` commands (no root, changes nothing); `apply` = apply now (needs config gate + root). Per-family since v0.4: a family with a single healthy WAN (e.g. IPv6 on Wi-Fi only) stays on the main table, so such browser tests won't engage it (see TROUBLESHOOTING below) |
 | `quanta-bond reset-routing` | Remove only Quanta Bond's fwmark rules, tables 1000–1015 and nft table; main table untouched (v0.3) |
 | `quanta-bond config show\|path\|init` | Print / locate / create `/etc/quanta-bond/config.toml` |
 | `quanta-bond help` / `version` (`-h`/`-V`) | Help / version |
@@ -98,13 +98,15 @@ strategy = "weighted"            # weighted | equal | priority | latency | healt
 iface_weights = { wlan0 = 3 }    # `weighted` only (default 1 per interface)
 iface_priorities = ["eth0"]      # `priority`/`failover` preference order
 probe_targets = ["1.1.1.1"]      # pinged bound to each interface
+ipv6_balancing = true            # v0.4: balance IPv6 too (needs ipv6_enabled; per-family >= 2 healthy WANs)
+probe_targets6 = ["2606:4700:4700::1111"]  # IPv6 probe destinations, bound per interface
 probe_interval_secs = 10
 probe_timeout_secs = 2
 failure_threshold = 3            # consecutive failures before a WAN is excluded
 recovery_threshold = 2           # consecutive successes before it rejoins
 ```
 
-With ≥2 healthy WANs and `routing_mode = "auto"`, new connections are marked (weighted random → mark range), pinned by conntrack, steered by `fwmark` rules into per-WAN tables, and masqueraded on egress so the source address matches the selected WAN (required after rerouting — see PLAN.md empirical note). Traffic to private/LAN destinations (incl. LAN DNS servers) is never marked and always uses the main table. With <2 healthy WANs nothing stays applied: any previously installed marking is removed and the main table handles everything (v0.3.3 failover fix — previously the stale table/rules stayed loaded and kept marking new flows towards the dead WAN). `failover` = first healthy interface in `iface_priorities` takes all new traffic. IPv4 only in v0.3; IPv6 stays on the main table. Try before enabling: `quanta-bond routing plan`.
+With ≥2 healthy WANs and `routing_mode = "auto"`, new connections are marked (weighted random → mark range), pinned by conntrack, steered by `fwmark` rules into per-WAN tables, and masqueraded on egress so the source address matches the selected WAN (required after rerouting — see PLAN.md empirical note). Traffic to private/LAN destinations (incl. LAN DNS servers) is never marked and always uses the main table. With <2 healthy WANs nothing stays applied: any previously installed marking is removed and the main table handles everything (v0.3.3 failover fix — previously the stale table/rules stayed loaded and kept marking new flows towards the dead WAN). `failover` = first healthy interface in `iface_priorities` takes all new traffic. **IPv6 (v0.4):** the same design runs per family — `table ip6 quanta_bond6`, IPv6 tables `2000+slot`, marks `0x100+slot`, per-family health probes (`probe_targets6`, link-local RA gateways pinged with a zone id). A family is balanced only with ≥2 healthy WANs *for that family*; dropping below two tears down only that family's marking. The source-address fix is per-mark masquerade in the ip6 nat chain (measured 2026-12-13: route-level `src` is ignored after fwmark reroute — see PLAN.md v0.4 §1). Try before enabling: `quanta-bond routing plan`.
 
 Eligible = NetworkManager type `ethernet|wifi|gsm|wwan|infiniband`, state `connected*`, with ≥1 global-scope, non-link-local address (loopback/169.254/fe80:: filtered out).
 
@@ -270,7 +272,7 @@ journalctl -u quanta-bond -f   # service mode logs
 | `add … failed: …` on reconcile | Not root (`sudo`), or `ip` too old for `mptcp endpoint` (needs iproute2 ≥5.13-ish), or address vanished mid-reconcile |
 | Endpoints I created by hand got deleted | They didn't — only `state.json`-owned endpoints are ever removed; check state file |
 | Service loops/restarts | `journalctl -u quanta-bond`; usually missing `nmcli`/`ip` on PATH (NixOS module sets PATH) |
-| "It doesn't make my download faster" | Expected for browser and single-download tests at v0.3. v0.3 balances **IPv4 only**; browsers (fast.com etc.) prefer IPv6, and if only one WAN has IPv6 (common: Wi-Fi yes, USB tether no) all browser traffic stays on that WAN and never enters the balancer. Even on IPv4, balancing spreads *separate flows*: a single download is one flow pinned to one WAN, and single-flow aggregation is the v0.5 remote-endpoint work. To verify balancing actually works, force IPv4 with ~12 parallel downloads (e.g. `curl -4` twelve times in parallel) and compare `/sys/class/net/<dev>/statistics/rx_bytes` for each interface before and after; the deltas should be roughly in proportion to the configured weights |
+| "It doesn't make my download faster" | Expected for browser and single-download tests. Balancing is **per-family**: if only one WAN has IPv6 (common: Wi-Fi yes, USB tether no), IPv6 stays on that WAN's main-table path and browser tests (fast.com etc., IPv6-first) never enter the balancer — check `quanta-bond routing plan` health6 lines (needs ≥2 *v6* WANs). Even then, balancing spreads *separate flows*: a single download is one flow pinned to one WAN, and single-flow aggregation is the v0.5 remote-endpoint work. To verify balancing works, run ~12 parallel downloads forced to one family (`curl -4 …` or `curl -6 …`) and compare `/sys/class/net/<dev>/statistics/rx_bytes` before/after; deltas should be roughly in proportion to configured weights |
 
 ## SECURITY NOTES
 
