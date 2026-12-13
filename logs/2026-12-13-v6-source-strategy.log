@@ -1,0 +1,59 @@
+IPv6 SOURCE-ADDRESS STRATEGY — controlled netns experiment (issue #9)
+======================================================================
+Date: 2026-12-13. Host kernel: current NixOS 26.05 kernel (unshare -rn
+user+net namespace; router/server namespaces via nsenter-by-PID).
+Tools: iproute2 `ip`, nftables 1.1.7 (nix store), iputils ping6, python3 UDP.
+
+Topology (all disposable namespaces, host routing untouched):
+  client c1 2001:db8:1::2/64  <-> r1 (2001:db8:1::1)  <-> srv 2001:db8:1111::99   [WAN1]
+  client c2 2001:db8:2::2/64  <-> r2 (2001:db8:2::1)  <-> srv 2001:db8:2222::99   [WAN2]
+  client main default via c1. srv routes prefix1 via r1, prefix2 via r2.
+  r1/r2 forward chains carry ISP-style ingress filters:
+    iifname <client-side> ip6 saddr != <own prefix>::/64 drop   (BCP38-like)
+  Destination = 2001:db8:2222::99. Server runs a UDP listener (port 9999)
+  logging the peer (source) address of every probe packet it receives,
+  so the source actually seen on the wire is observed, not inferred.
+
+Reroute setup for cases A-D:
+  ip -6 route add default via 2001:db8:2::1 dev c2 table 2001
+  ip -6 rule add fwmark 0x101 lookup 2001 priority 100
+  table ip6 quanta_bond6 { chain output { type route hook output priority
+    mangle; meta mark set 0x101 } chain postrouting { type nat hook
+    postrouting priority srcnat; } }
+
+Results (ping6 = 2 echoes, -W 2; peer = last UDP listener log line):
+
+  baseline (main table, egress WAN1):
+    ping FAIL (synthetic return-path quirk), server saw peer 2001:db8:1::2
+  case A (reroute via WAN2, NO source fix):
+    ping FAIL, server saw peer 2001:db8:1::2   (stale log line = probe
+    dropped at r2 ingress filter; c2 TX counters grew, c1 flat => egress
+    really was WAN2 with the wrong-prefix source)
+  case B (reroute + route-level src in table 2001:
+          `default via 2001:db8:2::1 dev c2 src 2001:db8:2::2`):
+    ping FAIL, server saw peer 2001:db8:1::2   => route-level `src` is
+    IGNORED after fwmark reroute, exactly as with IPv4. Rejected.
+  case C (reroute + `mark 0x101 masquerade` in ip6 nat postrouting):
+    ping SUCCESS, server saw peer 2001:db8:2::2  => masquerade rewrites
+    the source to the egress WAN's own address. CHOSEN (mirrors v4).
+  case D (NPTv6-style stateless prefix translation, RFC 6296:
+          postrouting snat 2001:db8:1::/64 -> 2001:db8:2::/64 and a
+          prerouting dnat back 2001:db8:2::/64 -> 2001:db8:1::/64):
+    ping FAIL, server saw peer 2001:db8:2::bafb:b44d (a non-::2 IID —
+    the translated/reply path collides with addresses the host itself
+    owns on the egress prefix; replies to the rewritten IID do not
+    terminate cleanly). Rejected for this design: the host owns a
+    global address on each egress WAN, so masquerade is simpler and
+    matches the proven v4 mechanism. NPTv6 remains the right tool
+    where the host does NOT own egress addresses (router/NAT mode).
+
+Generated-ruleset verification (same day):
+  `quanta-bond routing plan` IPv6 section (payload for
+  `table ip6 quanta_bond6`, mark ranges over wans6) extracted and run
+  through `nft -c -f` and a real `nft -f` load inside `unshare -rn`:
+  both OK.
+
+Decision: implement IPv6 balancing with per-mark ip6 masquerade,
+mirroring the v4 atomic `nft -f -` reload. Recorded in PLAN.md v0.4 §1.
+Remaining validation: two WANs with public IPv6 on real hardware
+(issue #13) — not testable on the dev host (only Wi-Fi has v6 there).

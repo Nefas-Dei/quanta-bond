@@ -169,7 +169,12 @@ fn timestamp() -> String {
     format!("unix:{seconds}")
 }
 
-fn watch_routing(config: &Config, trackers: &mut HashMap<String, health::HealthTracker>, last_sig: &mut String) {
+fn watch_routing(
+    config: &Config,
+    trackers: &mut HashMap<String, health::HealthTracker>,
+    trackers6: &mut HashMap<String, health::HealthTracker>,
+    last_sig: &mut String,
+) {
     let ifaces = net::discover(config);
     let mut reports = health::probe_all(&ifaces, config);
     for r in reports.iter_mut() {
@@ -179,7 +184,20 @@ fn watch_routing(config: &Config, trackers: &mut HashMap<String, health::HealthT
             r.health = health::Health::Down;
         }
     }
-    let plan = routing::build_plan(&ifaces, &reports, config);
+    // v0.4: per-family health for IPv6 (separate hysteresis state).
+    let mut reports6 = if config.ipv6_balancing_enabled() {
+        health::probe_all6(&ifaces, config)
+    } else {
+        Vec::new()
+    };
+    for r in reports6.iter_mut() {
+        let t = trackers6.entry(r.iface.clone()).or_default();
+        t.observe(r.healthy(), config.failure_threshold, config.recovery_threshold);
+        if !t.up {
+            r.health = health::Health::Down;
+        }
+    }
+    let plan = routing::build_plan_both(&ifaces, &reports, &reports6, config);
     let sig = plan.signature();
     if sig != *last_sig {
         match routing::apply(&plan) {
@@ -201,6 +219,7 @@ fn watch() {
     println!("No routes or NetworkManager settings will be changed unless routing is enabled in config.\n");
     let mut previous = String::new();
     let mut trackers: HashMap<String, health::HealthTracker> = HashMap::new();
+    let mut trackers6: HashMap<String, health::HealthTracker> = HashMap::new();
     let mut routing_sig = String::new();
     let mut last_probe: Option<Instant> = None;
     loop {
@@ -227,7 +246,7 @@ fn watch() {
                 .map(|t| t.elapsed() >= Duration::from_secs(config.probe_interval_secs.max(1)))
                 .unwrap_or(true);
             if due {
-                watch_routing(&config, &mut trackers, &mut routing_sig);
+                watch_routing(&config, &mut trackers, &mut trackers6, &mut routing_sig);
                 last_probe = Some(Instant::now());
             }
         }
@@ -274,6 +293,16 @@ fn config_command(args: &[String]) {
                 }
             }
         }
+        "validate" => {
+            let path = config::config_path();
+            match config::validate(&path) {
+                Ok(_) => println!("Config valid: {}", path.display()),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         "show" | _ => {
             let config = config::load();
             println!("Path: {}", config::config_path().display());
@@ -303,6 +332,34 @@ fn doctor() -> String {
     // Operational check: can list endpoints.
     let eps = mptcp::list();
     out.push_str(&format!("Endpoint listing: operational ({} endpoints)\n", eps.len()));
+    // Runtime tools the binary execs by name (see DEPENDENCIES.md):
+    // missing ones (e.g. empty PATH under sudo) are a common failure.
+    let tools: [(&str, &str, bool); 7] = [
+        ("ip", "iproute2", true),
+        ("nft", "nftables", config.routing_active()),
+        ("ping", "iputils", config.routing_active()),
+        ("nmcli", "network-manager", true),
+        ("sysctl", "procps", true),
+        ("id", "coreutils", true),
+        ("timeout", "coreutils", true),
+    ];
+    let mut tool_parts: Vec<String> = Vec::new();
+    for (tool, pkg, required) in tools {
+        // Presence = the binary spawns at all. Exit status is useless
+        // here: `ip --version` exits 255 and `ping --version` exits 2
+        // on common builds, while a spawn failure reports
+        // "Could not run <tool>: …" (see exec::run).
+        let r = exec::run(tool, &["--version"]);
+        let present = !r.stderr.contains(&format!("Could not run {tool}"));
+        tool_parts.push(if present {
+            format!("{tool}=ok")
+        } else if required {
+            format!("{tool}=MISSING (install {pkg})")
+        } else {
+            format!("{tool}=missing (optional here; install {pkg})")
+        });
+    }
+    out.push_str(&format!("Runtime tools: {}\n", tool_parts.join(", ")));
     out.push_str(&format!("Discovered interfaces: {}\n", net::discover(&config).len()));
     if !exec::is_root() && config.management_enabled() {
         out.push_str("Warning: management enabled but not running as root; endpoint changes will fail.\n");
@@ -331,6 +388,13 @@ fn stats() -> String {
     let reports = health::probe_all(&ifaces, &config);
     let by_name: HashMap<&str, &health::ProbeReport> =
         reports.iter().map(|r| (r.iface.as_str(), r)).collect();
+    let reports6 = if config.ipv6_balancing_enabled() {
+        health::probe_all6(&ifaces, &config)
+    } else {
+        Vec::new()
+    };
+    let by_name6: HashMap<&str, &health::ProbeReport6> =
+        reports6.iter().map(|r| (r.iface.as_str(), r)).collect();
 
     let mut total: u64 = 0;
     let mut rows: Vec<String> = Vec::new();
@@ -347,10 +411,15 @@ fn stats() -> String {
             None => ("?".to_string(), "-".to_string(), "-".to_string()),
         };
         let dns = rep.map(|r| if r.dns_ok { "dns ok" } else { "dns FAIL" }).unwrap_or("-");
+        let health6_s = by_name6
+            .get(iface.name.as_str())
+            .map(|r| r.health.to_string())
+            .unwrap_or_else(|| "-".to_string());
         rows.push(format!(
-            "{}: health={} latency={} loss={} {} rx={} tx={}",
+            "{}: health={} v6health={} latency={} loss={} {} rx={} tx={}",
             iface.name,
             health_s,
+            health6_s,
             lat,
             loss,
             dns,
@@ -392,7 +461,12 @@ fn routing_command(args: &[String]) {
         "plan" => {
             let ifaces = net::discover(&config);
             let reports = health::probe_all(&ifaces, &config);
-            let plan = routing::build_plan(&ifaces, &reports, &config);
+            let reports6 = if config.ipv6_balancing_enabled() {
+                health::probe_all6(&ifaces, &config)
+            } else {
+                Vec::new()
+            };
+            let plan = routing::build_plan_both(&ifaces, &reports, &reports6, &config);
             println!(
                 "mode={} strategy={} routing_enabled={} active={}",
                 config.routing_mode,
@@ -403,6 +477,15 @@ fn routing_command(args: &[String]) {
             for r in &reports {
                 println!(
                     "health {}: {} latency={} loss={}",
+                    r.iface,
+                    r.health,
+                    r.latency_ms.map(|v| format!("{v:.1}ms")).unwrap_or_else(|| "-".to_string()),
+                    r.loss_pct.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "-".to_string())
+                );
+            }
+            for r in &reports6 {
+                println!(
+                    "health6 {}: {} latency={} loss={}",
                     r.iface,
                     r.health,
                     r.latency_ms.map(|v| format!("{v:.1}ms")).unwrap_or_else(|| "-".to_string()),
@@ -428,7 +511,12 @@ fn routing_command(args: &[String]) {
             }
             let ifaces = net::discover(&config);
             let reports = health::probe_all(&ifaces, &config);
-            let plan = routing::build_plan(&ifaces, &reports, &config);
+            let reports6 = if config.ipv6_balancing_enabled() {
+                health::probe_all6(&ifaces, &config)
+            } else {
+                Vec::new()
+            };
+            let plan = routing::build_plan_both(&ifaces, &reports, &reports6, &config);
             match routing::apply(&plan) {
                 Ok(actions) => {
                     for a in actions {

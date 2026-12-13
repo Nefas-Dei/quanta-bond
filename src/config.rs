@@ -35,6 +35,12 @@ pub struct Config {
     pub iface_priorities: Vec<String>,
     /// Internet probe destinations (pinged bound to each interface).
     pub probe_targets: Vec<String>,
+    /// v0.4: enable IPv6 multi-WAN balancing. Effective only together
+    /// with routing_active() and ipv6_enabled; each family is balanced
+    /// independently (needs >= 2 healthy WANs for that family).
+    pub ipv6_balancing: bool,
+    /// IPv6 internet probe destinations (pinged bound to each interface).
+    pub probe_targets6: Vec<String>,
     pub probe_interval_secs: u64,
     pub probe_timeout_secs: u64,
     pub failure_threshold: u32,
@@ -59,6 +65,8 @@ impl Default for Config {
             iface_weights: BTreeMap::new(),
             iface_priorities: Vec::new(),
             probe_targets: vec!["1.1.1.1".to_string()],
+            ipv6_balancing: true,
+            probe_targets6: vec!["2606:4700:4700::1111".to_string(), "2001:4860:4860::8888".to_string()],
             probe_interval_secs: 10,
             probe_timeout_secs: 2,
             failure_threshold: 3,
@@ -79,6 +87,13 @@ impl Config {
     /// is not conservative. Default config therefore never touches routing.
     pub fn routing_active(&self) -> bool {
         self.routing_enabled && self.routing_mode != "conservative"
+    }
+
+    /// IPv6 balancing (v0.4) may be built when both IPv6 gates are on.
+    /// Whether it is *applied* additionally requires routing_active()
+    /// at the call site and >= 2 healthy v6 WANs (per-family rule).
+    pub fn ipv6_balancing_enabled(&self) -> bool {
+        self.ipv6_enabled && self.ipv6_balancing
     }
 
     /// Effective strategy: failover mode always means priority.
@@ -120,6 +135,14 @@ pub fn load() -> Config {
     }
 }
 
+/// Parse a config file strictly: unlike `load()` (which silently
+/// falls back to defaults so the daemon keeps working with a missing
+/// or unreadable file), errors are reported. Backs `config validate`.
+pub fn validate(path: &std::path::Path) -> Result<Config, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    toml::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))
+}
+
 pub fn save(path: &PathBuf, config: &Config) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -143,6 +166,25 @@ mod tests {
         assert!(!c.management_enabled());
         assert!(c.conservative_mode);
         assert!(!c.auto_manage);
+        // v0.4 defaults: IPv6 balancing on (still gated by
+        // routing_active + ipv6_enabled at plan/apply time).
+        assert!(c.ipv6_balancing);
+        assert!(c.ipv6_balancing_enabled());
+        assert_eq!(c.probe_targets6.len(), 2);
+    }
+
+    #[test]
+    fn example_configs_parse() {
+        // Examples shipped in examples/ must stay valid.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+        let conservative = validate(&root.join("config-conservative.toml")).expect("conservative example parses");
+        assert!(!conservative.routing_active());
+        let weighted = validate(&root.join("config-weighted-balancing.toml")).expect("weighted example parses");
+        assert!(weighted.routing_active());
+        assert_eq!(weighted.effective_strategy(), "weighted");
+        let failover = validate(&root.join("config-failover.toml")).expect("failover example parses");
+        assert!(failover.routing_active());
+        assert_eq!(failover.effective_strategy(), "priority");
     }
 
     #[test]

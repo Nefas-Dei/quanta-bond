@@ -1,0 +1,27 @@
+# Quanta Bond — weighted multi-WAN balancing example config.
+# Replaces the interface names below with your own (`quanta-bond interfaces`).
+# SPDX-License-Identifier: Apache-2.0
+
+auto_manage = false
+conservative_mode = true
+reconcile_interval_secs = 5
+
+# Enables policy-routing balancing when the `watch` service runs
+# (or one-shot via `quanta-bond routing apply`). Needs >= 2 healthy
+# WANs per family; below that the main table governs that family.
+routing_enabled = true
+routing_mode = "auto"
+strategy = "weighted"
+
+# Wi-Fi gets ~75% of new flows, the USB tether ~25%.
+iface_weights = { wlp3s0 = 3, enp0s20f0u1 = 1 }
+
+probe_targets = ["1.1.1.1"]
+probe_targets6 = ["2606:4700:4700::1111", "2001:4860:4860::8888"]
+probe_interval_secs = 10
+probe_timeout_secs = 2
+failure_threshold = 3
+recovery_threshold = 2
+
+ipv6_enabled = true
+ipv6_balancing = true
