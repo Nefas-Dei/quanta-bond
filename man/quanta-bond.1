@@ -1,4 +1,4 @@
-.TH QUANTABOND 1 "December 2026" "quanta-bond 0.4.0" "User Commands"
+.TH QUANTABOND 1 "December 2026" "quanta-bond 0.3.3" "User Commands"
 .SH NAME
 quanta-bond \- automatic MPTCP endpoint manager for Linux
 .SH SYNOPSIS
@@ -61,13 +61,11 @@ tables are never modified.
 .TP
 .B doctor
 Report MPTCP enablement, root privileges, config/state paths, whether
-management is enabled, runtime-tool availability, and endpoint
-listing health.
+management is enabled, and endpoint listing health.
 .TP
-.B config [show|path|init|validate]
-Show, print the path of, create, or strictly validate the configuration
-at /etc/quanta-bond/config.toml (override with $QUANTA_BOND_CONFIG).
-\fIvalidate\fR exits non-zero on parse errors.
+.B config [show|path|init]
+Show, print the path of, or create the default configuration at
+/etc/quanta-bond/config.toml (override with $QUANTA_BOND_CONFIG).
 .TP
 .B help, version
 Show help / version.

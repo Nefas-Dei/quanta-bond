@@ -19,7 +19,7 @@
         pkgs:
         pkgs.rustPlatform.buildRustPackage {
           pname = "quanta-bond";
-          version = "0.4.0";
+          version = "0.3.3";
 
           src = self;
           cargoLock.lockFile = ./Cargo.lock;

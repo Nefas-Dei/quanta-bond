@@ -340,12 +340,12 @@ fn build_family(
             Family::V4 => (
                 TABLE_BASE + slot as u32,
                 slot as u32 + 1,
-                RULE_PRIORITY_BASE + slot as u32 * 10,
+                family.rule_priority_base() + slot as u32 * 10,
             ),
             Family::V6 => (
                 TABLE6_BASE + slot as u32,
                 MARK6_BASE + slot as u32,
-                RULE6_PRIORITY_BASE + slot as u32 * 10,
+                family.rule_priority_base() + slot as u32 * 10,
             ),
         };
         wans.push(WanPlan {

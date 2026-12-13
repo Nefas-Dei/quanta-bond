@@ -3,33 +3,6 @@
 Copyright 2026 Nefas Dei. Released under the Apache License, Version 2.0
 (see `LICENSE`).
 
-## v0.4.0 — 2026-12-13
-
-- **IPv6 multi-WAN balancing** (per-family with IPv4): each family is
-  balanced only with ≥2 healthy WANs for that family and fails over
-  independently. IPv6 discovery (RA/link-local gateways, connected
-  prefixes, preferred-address selection over privacy addresses),
-  per-family health probes (`probe_targets6`, zone-scoped link-local
-  gateway pings), `table ip6 quanta_bond6` with per-mark masquerade
-  (source strategy measured on-kernel, see
-  `logs/2026-12-13-v6-source-strategy.log` and PLAN.md v0.4 §1),
-  tables 2000+slot / marks 0x100+slot, both families in
-  `routing plan/show/apply`, `stats` (v6 health per interface),
-  `reset-routing`, and the persisted routing state. Plan signatures
-  now include addresses/gateways, so address changes re-apply.
-  New config: `ipv6_balancing`, `probe_targets6`.
-  Hardware validation with two public-IPv6 WANs is still pending
-  (issue #13); mixed-family behaviour is covered by unit tests.
-- `quanta-bond config validate` — strict config parsing with a
-  non-zero exit on errors (previously typos silently fell back to
-  defaults).
-- `quanta-bond doctor` now reports missing runtime tools
-  (ip/nft/ping/nmcli/sysctl/id/timeout) with package hints.
-- `examples/` — three ready-to-use sample configs (conservative,
-  weighted balancing, failover) with a parse test.
-- Thanks to flaviomartil for PRs #34–#36 (state roundtrip test,
-  `routing` unknown-subcommand error, GUIDE fast.com/IPv6 note).
-
 ## v0.3.3 — 2026-12-12
 
 Hardening release ("harden what exists"), no new features:

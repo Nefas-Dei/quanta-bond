@@ -293,16 +293,6 @@ fn config_command(args: &[String]) {
                 }
             }
         }
-        "validate" => {
-            let path = config::config_path();
-            match config::validate(&path) {
-                Ok(_) => println!("Config valid: {}", path.display()),
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    std::process::exit(1);
-                }
-            }
-        }
         "show" | _ => {
             let config = config::load();
             println!("Path: {}", config::config_path().display());
@@ -332,34 +322,6 @@ fn doctor() -> String {
     // Operational check: can list endpoints.
     let eps = mptcp::list();
     out.push_str(&format!("Endpoint listing: operational ({} endpoints)\n", eps.len()));
-    // Runtime tools the binary execs by name (see DEPENDENCIES.md):
-    // missing ones (e.g. empty PATH under sudo) are a common failure.
-    let tools: [(&str, &str, bool); 7] = [
-        ("ip", "iproute2", true),
-        ("nft", "nftables", config.routing_active()),
-        ("ping", "iputils", config.routing_active()),
-        ("nmcli", "network-manager", true),
-        ("sysctl", "procps", true),
-        ("id", "coreutils", true),
-        ("timeout", "coreutils", true),
-    ];
-    let mut tool_parts: Vec<String> = Vec::new();
-    for (tool, pkg, required) in tools {
-        // Presence = the binary spawns at all. Exit status is useless
-        // here: `ip --version` exits 255 and `ping --version` exits 2
-        // on common builds, while a spawn failure reports
-        // "Could not run <tool>: …" (see exec::run).
-        let r = exec::run(tool, &["--version"]);
-        let present = !r.stderr.contains(&format!("Could not run {tool}"));
-        tool_parts.push(if present {
-            format!("{tool}=ok")
-        } else if required {
-            format!("{tool}=MISSING (install {pkg})")
-        } else {
-            format!("{tool}=missing (optional here; install {pkg})")
-        });
-    }
-    out.push_str(&format!("Runtime tools: {}\n", tool_parts.join(", ")));
     out.push_str(&format!("Discovered interfaces: {}\n", net::discover(&config).len()));
     if !exec::is_root() && config.management_enabled() {
         out.push_str("Warning: management enabled but not running as root; endpoint changes will fail.\n");

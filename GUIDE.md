@@ -73,7 +73,7 @@ Until v0.5 ships, treat Quanta Bond as stage-appropriate: v0.2 = safe endpoint m
 | `quanta-bond stats` | Per-interface health, latency, loss, DNS, rx/tx counters + share of totals, routing state (v0.3) |
 | `quanta-bond routing show\|plan\|apply` | Show applied WANs; `plan` = dry-run of the exact `ip`/`nft` commands (no root, changes nothing); `apply` = apply now (needs config gate + root). Per-family since v0.4: a family with a single healthy WAN (e.g. IPv6 on Wi-Fi only) stays on the main table, so such browser tests won't engage it (see TROUBLESHOOTING below) |
 | `quanta-bond reset-routing` | Remove only Quanta Bond's fwmark rules, tables 1000–1015 and nft table; main table untouched (v0.3) |
-| `quanta-bond config show\|path\|init\|validate` | Print / locate / create / strictly validate `/etc/quanta-bond/config.toml` (`validate` exits non-zero on parse errors that `load` would silently default past) |
+| `quanta-bond config show\|path\|init` | Print / locate / create `/etc/quanta-bond/config.toml` |
 | `quanta-bond help` / `version` (`-h`/`-V`) | Help / version |
 
 ## CONFIGURATION

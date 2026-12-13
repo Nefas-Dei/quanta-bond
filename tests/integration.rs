@@ -191,31 +191,6 @@ fn apply_then_reset_leaves_main_table_identical() {
 }
 
 #[test]
-fn config_validate_accepts_good_and_rejects_bad() {
-    let dir = std::env::temp_dir().join(format!("quanta-bond-cfgtest-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    let good = dir.join("good.toml");
-    let bad = dir.join("bad.toml");
-    std::fs::write(&good, "routing_enabled = true\nrouting_mode = \"auto\"\n").expect("write good");
-    std::fs::write(&bad, "routing_enabeld = [\n").expect("write bad");
-
-    let run = |p: &std::path::Path| {
-        Command::new(env!("CARGO_BIN_EXE_quanta-bond"))
-            .env("QUANTA_BOND_CONFIG", p)
-            .args(["config", "validate"])
-            .output()
-            .expect("binary runs")
-    };
-    let ok = run(&good);
-    assert!(ok.status.success(), "stderr: {}", String::from_utf8_lossy(&ok.stderr));
-    assert!(String::from_utf8_lossy(&ok.stdout).contains("Config valid"));
-    let bad_out = run(&bad);
-    assert!(!bad_out.status.success());
-    assert!(String::from_utf8_lossy(&bad_out.stderr).contains("parse"), "stderr: {}", String::from_utf8_lossy(&bad_out.stderr));
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn doctor_runs() {
     let output = Command::new(env!("CARGO_BIN_EXE_quanta-bond"))
         .arg("doctor")

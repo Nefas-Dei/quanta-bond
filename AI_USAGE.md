@@ -82,9 +82,11 @@ of the date above. If that changes, this table will be updated.
   namespaces: masquerade chosen, route-`src` and NPTv6 rejected on
   measured peer-address evidence, recorded in
   `logs/2026-12-13-v6-source-strategy.log`), the per-family
-  implementation (discovery, probes, plan/apply/reset, config), the
-  `config validate` command, the `doctor` runtime-tool check, example
-  configs, and the doc updates. The maintainer merged three external
+  implementation (discovery, probes, plan/apply/reset, config), and
+  the doc updates. Separate small features from the same session
+  (`config validate`, the `doctor` runtime-tool check, example
+  configs) were split into their own branches/PRs rather than bundled
+  into the IPv6 PR. The maintainer merged three external
   contributor PRs (#34–#36) the same day before this work resumed, and
   directed that this branch be finished as a PR-ready branch without
   the agent pushing it.

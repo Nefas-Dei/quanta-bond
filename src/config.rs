@@ -135,13 +135,6 @@ pub fn load() -> Config {
     }
 }
 
-/// Parse a config file strictly: unlike `load()` (which silently
-/// falls back to defaults so the daemon keeps working with a missing
-/// or unreadable file), errors are reported. Backs `config validate`.
-pub fn validate(path: &std::path::Path) -> Result<Config, String> {
-    let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    toml::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))
-}
 
 pub fn save(path: &PathBuf, config: &Config) -> Result<(), String> {
     if let Some(parent) = path.parent() {
@@ -171,20 +164,6 @@ mod tests {
         assert!(c.ipv6_balancing);
         assert!(c.ipv6_balancing_enabled());
         assert_eq!(c.probe_targets6.len(), 2);
-    }
-
-    #[test]
-    fn example_configs_parse() {
-        // Examples shipped in examples/ must stay valid.
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
-        let conservative = validate(&root.join("config-conservative.toml")).expect("conservative example parses");
-        assert!(!conservative.routing_active());
-        let weighted = validate(&root.join("config-weighted-balancing.toml")).expect("weighted example parses");
-        assert!(weighted.routing_active());
-        assert_eq!(weighted.effective_strategy(), "weighted");
-        let failover = validate(&root.join("config-failover.toml")).expect("failover example parses");
-        assert!(failover.routing_active());
-        assert_eq!(failover.effective_strategy(), "priority");
     }
 
     #[test]

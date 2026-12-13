@@ -560,8 +560,9 @@ Requirements:
   collides with addresses the host legitimately owns on the egress
   WAN, and replies broke in the test topology — rejected in favour
   of masquerade, which is simpler here because the host owns a global
-  address on each egress WAN. **Status: implemented in v0.4.0**
-  (pending the two-public-IPv6-WAN hardware test, issue #13).
+  address on each egress WAN. **Status: implemented on this branch**
+  (version bump to follow in its own PR after merges; two-public-
+  IPv6-WAN hardware test still pending, issue #13).
 - **Health checks per family:** gateway probe must handle link-local
   gateways (`ping -I <dev> fe80::…%<dev>` scope), internet probe uses
   configurable v6 targets (`probe_targets6`, e.g. a public resolver's

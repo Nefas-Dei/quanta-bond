@@ -1,7 +1,7 @@
 # Quanta Bond
 
 A Linux utility for automatic MPTCP endpoint management and conservative
-multi-WAN load balancing. Current release: **v0.4.0**.
+multi-WAN load balancing. Current release: **v0.3.3**.
 
 ## What it does
 
