@@ -1,7 +1,7 @@
 # Quanta Bond
 
 A Linux utility for automatic MPTCP endpoint management and conservative
-multi-WAN load balancing. Current release: **v0.3.3**.
+multi-WAN load balancing. Current release: **v0.4.0**.
 
 ## What it does
 
@@ -116,11 +116,16 @@ quanta-bond routing apply  # apply now (needs the config gate above + root)
 quanta-bond reset-routing  # remove all quanta-bond routing state (v0.3)
 ```
 
-## Multi-WAN load balancing (v0.3, hardened in v0.3.3)
+## Multi-WAN load balancing (v0.3, hardened in v0.3.3, IPv6 in v0.4)
 
 With two+ healthy connections, Quanta Bond can spread *separate flows*
 across them by policy routing (per-WAN tables + `fwmark`, nftables
 conntrack marking) — without touching NetworkManager's main table.
+Since v0.4 this works **per address family**: IPv4 and IPv6 are each
+balanced only when at least two WANs are healthy for that family, so
+browser traffic (usually IPv6-first) engages the balancer whenever
+two WANs have public IPv6; a family with a single healthy WAN stays
+on the main table untouched.
 Off by default; enable in config with `routing_enabled = true` and
 `routing_mode = "auto"` (or `"failover"`), strategy `weighted` (default),
 `equal`, `priority`, `latency` or `health`. See GUIDE.md.
@@ -139,11 +144,11 @@ v0.3.3 hardening:
   removes Quanta Bond-owned state (tables 1000–1015, its fwmark
   rules, `table ip quanta_bond`).
 
-Note: v0.3 balances **IPv4 only**; IPv6 traffic uses the main table.
-That is more visible than it sounds — browsers prefer IPv6, so a
-browser speed test (e.g. fast.com) will not engage the balancer.
-IPv6 balancing with per-family failover is v0.4's first deliverable
-(see PLAN.md v0.4 §1).
+Note on speed tests: a single download is one flow pinned to one WAN
+(load balancing spreads *separate* flows; it does not aggregate one
+flow's speed — that is the v0.5 remote-endpoint work). And if only
+one of your WANs has IPv6, IPv6 traffic stays on that WAN's main-table
+path by design. See GUIDE.md troubleshooting and PLAN.md v0.4 §1.
 
 `status` is the default command.
 
