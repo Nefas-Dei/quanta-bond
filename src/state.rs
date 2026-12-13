@@ -30,7 +30,7 @@ pub struct RoutingState {
     pub wans: Vec<OwnedWan>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct State {
     #[serde(default)]
     pub owned: Vec<OwnedEndpoint>,
@@ -94,5 +94,37 @@ mod tests {
         };
         let b = a.clone();
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn save_load_roundtrip_through_state_file() {
+        let dir = std::env::temp_dir().join(format!("quanta-bond-state-{}", std::process::id()));
+        let path = dir.join("nested").join("state.json");
+        let previous = std::env::var_os("QUANTA_BOND_STATE");
+        std::env::set_var("QUANTA_BOND_STATE", &path);
+
+        let state = State {
+            owned: vec![
+                OwnedEndpoint { address: "10.0.0.1".to_string(), dev: "eth0".to_string(), id: Some(1) },
+                OwnedEndpoint { address: "192.168.1.5".to_string(), dev: "wlan0".to_string(), id: None },
+            ],
+            routing: Some(RoutingState {
+                wans: vec![
+                    OwnedWan { iface: "eth0".to_string(), table: 1000, mark: 1, priority: 10010 },
+                    OwnedWan { iface: "wlan0".to_string(), table: 1001, mark: 2, priority: 10020 },
+                ],
+            }),
+        };
+
+        let result = save(&state).map(|_| load());
+
+        match previous {
+            Some(value) => std::env::set_var("QUANTA_BOND_STATE", value),
+            None => std::env::remove_var("QUANTA_BOND_STATE"),
+        }
+        let _ = fs::remove_dir_all(&dir);
+
+        let loaded = result.expect("save/load roundtrip");
+        assert_eq!(loaded, state);
     }
 }
