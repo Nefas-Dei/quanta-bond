@@ -149,7 +149,7 @@ IPv6 balancing with per-family failover is v0.4's first deliverable
 
 ## Configuration
 
-Default path: `/etc/quanta-bond/config.toml`
+Default path: `/etc/quanta-bond/config.toml` (ready-made starting points in [`examples/`](examples/))
 
 ```bash
 quanta-bond config init
