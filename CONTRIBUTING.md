@@ -3,6 +3,10 @@
 Copyright 2026 Nefas Dei. This document is released under the Apache
 License, Version 2.0 (see `LICENSE`).
 
+Please also read our [Code of Conduct](CODE_OF_CONDUCT.md) — it defines
+the community standards and the development workflow (one issue per
+branch/PR, clean `main`, version bumps last) that this project follows.
+
 Thanks for considering a contribution! Quanta Bond is a Linux CLI tool
 for MPTCP endpoint management, network monitoring, and multi-WAN load
 balancing, written in Rust. Newcomers are welcome: issues labelled
