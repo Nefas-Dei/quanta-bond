@@ -43,6 +43,29 @@ fn routing_show_runs() {
 }
 
 #[test]
+fn routing_no_argument_shows_state() {
+    let output = Command::new(env!("CARGO_BIN_EXE_quanta-bond"))
+        .arg("routing")
+        .output()
+        .expect("binary runs");
+    assert!(output.status.success());
+}
+
+#[test]
+fn routing_unknown_subcommand_fails_with_usage_on_stderr() {
+    let output = Command::new(env!("CARGO_BIN_EXE_quanta-bond"))
+        .args(["routing", "bogus"])
+        .output()
+        .expect("binary runs");
+    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("Unknown routing subcommand"), "stderr: {err}");
+    assert!(err.contains("USAGE"), "stderr should contain usage text: {err}");
+    assert!(err.contains("routing"), "stderr should mention routing: {err}");
+}
+
+#[test]
 fn routing_plan_is_dry_run() {
     // `routing plan` must never require root or change anything.
     let output = Command::new(env!("CARGO_BIN_EXE_quanta-bond"))

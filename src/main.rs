@@ -441,14 +441,23 @@ fn routing_command(args: &[String]) {
                 }
             }
         }
-        _ => print!("{}", routing::show()),
+        "show" => print!("{}", routing::show()),
+        other => {
+            eprintln!("Unknown routing subcommand: {other}\n");
+            eprint!("{}", help_text());
+            std::process::exit(2);
+        }
     }
 }
 
-fn help() {
-    println!(
+fn help_text() -> String {
+    format!(
         "Quanta Bond v{VERSION}\n\nUSAGE:\n  quanta-bond <COMMAND>\n\nCOMMANDS:\n  status          Show devices, discovered interfaces, routes, and MPTCP state\n  interfaces      Show NetworkManager devices and discovered interfaces\n  mptcp           Show kernel MPTCP state, endpoints, and limits\n  watch           Monitor for network-state changes and reconcile endpoints\n  config          Show or initialize configuration (config [show|path|init])\n  doctor          Check MPTCP, permissions, and endpoint management\n  reconcile       Run one reconciliation pass\n  stats           Per-interface health, latency, loss, byte counters and share\n  routing         Load-balancing state (routing [show|plan|apply]; plan is a dry-run)\n  reset-routing   Remove all quanta-bond routing rules/tables/nft state\n  help            Show this help\n  version         Show version\n"
-    );
+    )
+}
+
+fn help() {
+    println!("{}", help_text());
 }
 
 fn main() {
