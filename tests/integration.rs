@@ -40,6 +40,17 @@ fn routing_show_runs() {
         .output()
         .expect("binary runs");
     assert!(output.status.success());
+    // Assert only the structural line prefixes printed by `routing show`:
+    // they appear regardless of applied state or privileges, unlike the
+    // values after them (none/present/absent/...), which depend on the
+    // machine. This fails if those lines disappear or are renamed.
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("applied WANs:"), "stdout should contain 'applied WANs:': {text}");
+    assert!(text.contains("fwmark rules:"), "stdout should contain 'fwmark rules:': {text}");
+    assert!(
+        text.contains("nft table ip quanta_bond:"),
+        "stdout should contain 'nft table ip quanta_bond:': {text}"
+    );
 }
 
 #[test]
