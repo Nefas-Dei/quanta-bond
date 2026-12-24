@@ -162,6 +162,94 @@ pub fn probe_all(ifaces: &[Interface], config: &Config) -> Vec<ProbeReport> {
     ifaces.iter().map(|i| probe(i, config, dns)).collect()
 }
 
+/// One IPv6 ping probe, bound to the interface under test. Link-local
+/// gateways are addressed with an explicit zone (`fe80::1%dev`), which
+/// also selects the egress device, so no `-I` is used for those.
+fn ping6(iface: &str, target: &str, timeout_secs: u64) -> (bool, Option<f64>, Option<f64>) {
+    let count = "3";
+    let timeout_s = timeout_secs.to_string();
+    let scoped;
+    let args: Vec<&str> = if target.to_lowercase().starts_with("fe80:") {
+        scoped = format!("{target}%{iface}");
+        vec!["-6", "-c", count, "-W", &timeout_s, &scoped]
+    } else {
+        vec!["-6", "-c", count, "-W", &timeout_s, "-I", iface, target]
+    };
+    let result = exec::run("ping", &args);
+    let loss = parse_loss(&result.stdout);
+    let answered = result.success && loss_is_ok(loss);
+    (answered, parse_avg_rtt(&result.stdout), loss)
+}
+
+/// Per-family (IPv6) probe result; mirrors ProbeReport without DNS,
+/// which is a host-wide resolver signal, not per-family.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProbeReport6 {
+    pub iface: String,
+    pub health: Health,
+    pub gateway_ok: bool,
+    pub internet_ok: bool,
+    pub latency_ms: Option<f64>,
+    pub loss_pct: Option<f64>,
+}
+
+impl ProbeReport6 {
+    pub fn healthy(&self) -> bool {
+        self.health == Health::Up
+    }
+}
+
+/// Probe one interface's IPv6 path. Interfaces without a global v6
+/// address or v6 default gateway report Down (not eligible for v6
+/// balancing). Never panics; missing tools report Down/Degraded.
+pub fn probe6(iface: &Interface, config: &Config) -> ProbeReport6 {
+    let timeout = config.probe_timeout_secs.max(1);
+    if iface.ipv6.is_empty() || iface.gateway6.is_none() {
+        return ProbeReport6 {
+            iface: iface.name.clone(),
+            health: Health::Down,
+            gateway_ok: false,
+            internet_ok: false,
+            latency_ms: None,
+            loss_pct: None,
+        };
+    }
+    let gw = iface.gateway6.as_ref().expect("checked above");
+    let gateway_ok = ping6(&iface.name, gw, timeout).0;
+
+    let (mut internet_ok, mut latency_ms, mut loss_pct) = (false, None, None);
+    for target in &config.probe_targets6 {
+        let (ok, rtt, loss) = ping6(&iface.name, target, timeout);
+        if ok {
+            internet_ok = true;
+            latency_ms = rtt;
+            loss_pct = loss;
+            break;
+        }
+    }
+
+    let health = if !gateway_ok {
+        Health::Down
+    } else if internet_ok {
+        Health::Up
+    } else {
+        Health::Degraded
+    };
+    ProbeReport6 {
+        iface: iface.name.clone(),
+        health,
+        gateway_ok,
+        internet_ok,
+        latency_ms,
+        loss_pct,
+    }
+}
+
+/// Probe IPv6 reachability on all interfaces.
+pub fn probe_all6(ifaces: &[Interface], config: &Config) -> Vec<ProbeReport6> {
+    ifaces.iter().map(|i| probe6(i, config)).collect()
+}
+
 /// Hysteresis state machine (§2/§5): requires `failure_threshold`
 /// consecutive failures to go down and `recovery_threshold` consecutive
 /// successes to come back. A single bad ping changes nothing.

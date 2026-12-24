@@ -16,13 +16,15 @@ changes. Last updated: 2026-12-12.
   every commit, reviews diffs, decides what is merged and pushed, and
   performs the hardware validation. AI output is treated as a draft,
   never as merged fact.
-- Published commits on `main` carry no AI co-author trailers — that is
-  the maintainer's standing preference. This file is the disclosure
-  record instead. (For completeness: the local git object store also
-  contains superseded duplicate copies of some 2026-12-11 commits
-  whose bodies carry OpenCode co-author trailers; those copies were
-  replaced by the published main-line versions. They are not reachable
-  from any branch.)
+- Commit trailers are balanced by substance: commits whose code or
+  text was substantially drafted by the AI carry a
+  `Co-Authored-By: opencode-agent[bot]` trailer; commits that are
+  solely the maintainer's own edits/directives do not. This file is
+  the fuller disclosure record either way. (For completeness: the
+  local git object store also contains superseded duplicate copies of
+  some 2026-12-11 commits with OpenCode co-author trailers; those
+  copies were replaced by the published main-line versions earlier in
+  the project and are not reachable from any branch.)
 - Approximate split of labour: the maintainer designed the product,
   the architecture, and every release's scope, and ran all hardware
   tests. In the editing sessions, the AI typically drafted most of each
@@ -75,6 +77,19 @@ of the date above. If that changes, this table will be updated.
   `lib.licenses.asl20` mistake that the AI itself initially introduced
   (caught by the flake check the AI ran) — a typical example of why
   the maintainer's review and test step exists.
+- **IPv6 balancing (2026-12-13, v0.4.0):** drafting the source-address
+  research experiments (run by the agent in disposable network
+  namespaces: masquerade chosen, route-`src` and NPTv6 rejected on
+  measured peer-address evidence, recorded in
+  `logs/2026-12-13-v6-source-strategy.log`), the per-family
+  implementation (discovery, probes, plan/apply/reset, config), and
+  the doc updates. Separate small features from the same session
+  (`config validate`, the `doctor` runtime-tool check, example
+  configs) were split into their own branches/PRs rather than bundled
+  into the IPv6 PR. The maintainer merged three external
+  contributor PRs (#34–#36) the same day before this work resumed, and
+  directed that this branch be finished as a PR-ready branch without
+  the agent pushing it.
 - **Hardware QA support:** interpreting test output the maintainer
   pasted back (e.g. why a browser speed test reading ~75 Mbps on
   Wi-Fi was actually IPv6 traffic bypassing the IPv4 balancer) and

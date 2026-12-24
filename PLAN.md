@@ -545,16 +545,24 @@ Requirements:
   ULA `fc00::/7`, link-local `fe80::/10`, multicast `ff00::/8` — LAN
   destinations (including LAN DNS over v6) stay unmarked, with every
   WAN's connected v6 routes present in every per-WAN v6 table.
-- **Source-address problem (research first, measure like v0.3.2):**
-  the v4 design needed masquerade because a rerouted packet keeps the
-  source address from the initial main-table lookup. Do not assume
-  the v4 answer transplants. Evaluate with controlled experiments on
-  the target kernel: (a) nft `masquerade` (NAT66) in the ip6 nat
-  postrouting chain; (b) NPTv6 (RFC 6296) prefix translation per WAN;
-  (c) whether route-level `src` selection in per-WAN v6 tables is
-  honoured after fwmark reroute for IPv6 (source selection may
-  behave differently from IPv4). Record the decision and measurements
-  in this plan before building on it.
+- **Source-address problem — RESOLVED 2026-12-13 by measurement**
+  (`logs/2026-12-13-v6-source-strategy.log`, disposable multi-netns
+  topology with ISP-style ingress prefix filters on both WAN routers,
+  server-side peer logging): **per-mark ip6 masquerade (NAT66)** is
+  the chosen mechanism, mirroring v4. Measured: with no source fix
+  and with route-level `src` in the per-WAN table, the server still
+  saw the *first* WAN's prefix as source (route `src` is ignored
+  after fwmark reroute, same as IPv4) and traffic was dropped at the
+  second WAN's ingress filter; with `mark … masquerade` in the ip6
+  nat postrouting chain the source became the egress WAN's address
+  and ping succeeded end-to-end. NPTv6 (RFC 6296) prefix translation
+  was also exercised: it rewrites the prefix but its IID ownership
+  collides with addresses the host legitimately owns on the egress
+  WAN, and replies broke in the test topology — rejected in favour
+  of masquerade, which is simpler here because the host owns a global
+  address on each egress WAN. **Status: implemented on this branch**
+  (version bump to follow in its own PR after merges; two-public-
+  IPv6-WAN hardware test still pending, issue #13).
 - **Health checks per family:** gateway probe must handle link-local
   gateways (`ping -I <dev> fe80::…%<dev>` scope), internet probe uses
   configurable v6 targets (`probe_targets6`, e.g. a public resolver's
